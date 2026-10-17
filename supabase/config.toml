@@ -1,0 +1,43 @@
+# Minimal Supabase CLI config — run `supabase init` to regenerate a full one if needed.
+project_id = "saree3"
+
+[auth]
+enable_signup = true
+
+[auth.email]
+enable_signup = true
+enable_confirmations = true
+
+[functions.dispatch-order]
+verify_jwt = false
+
+[functions.notify-status]
+verify_jwt = false
+
+[functions.broadcast]
+verify_jwt = false  # the function checks the user itself (works with new JWT signing keys)
+
+[functions.delete-account]
+verify_jwt = false  # the function checks the user itself (works with new JWT signing keys)
+
+# Store reviewers sign in with email + password test accounts (see the publishing guide).
+
+[functions.send-statements]
+verify_jwt = false
+
+# The in-app assistant checks the signed-in user itself (works with new JWT signing keys).
+[functions.assistant]
+verify_jwt = false
+
+# WhatsApp: Meta calls the webhook without a Supabase JWT (the signature is checked in code).
+[functions.wa-webhook]
+verify_jwt = false
+
+[functions.wa-notify]
+verify_jwt = false
+
+[functions.order-chat]
+verify_jwt = false
+
+[functions.wa-admin-reply]
+verify_jwt = false  # the function checks the user itself (works with new JWT signing keys)
