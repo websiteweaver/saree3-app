@@ -22,6 +22,7 @@
     "expo-router": "~57.0.23",
     "expo-secure-store": "~57.0.4",
     "expo-speech": "~57.0.3",
+    "expo-speech-recognition": "~57.1.1",
     "expo-splash-screen": "~57.0.9",
     "expo-status-bar": "~57.0.1",
     "expo-system-ui": "~57.0.4",
@@ -58,7 +59,9 @@
     "functions:deploy": "supabase functions deploy dispatch-order --no-verify-jwt && supabase functions deploy notify-status --no-verify-jwt && supabase functions deploy broadcast --no-verify-jwt && supabase functions deploy delete-account --no-verify-jwt && supabase functions deploy send-statements --no-verify-jwt && supabase functions deploy wa-webhook --no-verify-jwt && supabase functions deploy wa-notify --no-verify-jwt && supabase functions deploy order-chat --no-verify-jwt && supabase functions deploy wa-admin-reply --no-verify-jwt && supabase functions deploy assistant --no-verify-jwt",
     "db:test": "node supabase/tests/e2e.mjs",
     "i18n:check": "node supabase/tests/i18n.mjs",
-    "test": "npm run typecheck && npm run i18n:check && npm run db:test"
+    "test": "npm run typecheck && npm run i18n:check && npm run db:test",
+    "update": "eas update --channel production --environment production",
+    "web:deploy": "expo export --platform web && npx wrangler pages deploy dist --project-name saree3-web --branch main --commit-dirty=true"
   },
   "private": true
 }

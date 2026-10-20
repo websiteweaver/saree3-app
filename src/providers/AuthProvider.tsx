@@ -1,5 +1,6 @@
 import type { Session } from '@supabase/supabase-js';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { setUsdRate } from '@/lib/format';
 import { registerForPushNotifications } from '@/lib/notifications';
 import { supabase } from '@/lib/supabase';
 import type { AppSettings, Driver, Merchant, Profile } from '@/types/db';
@@ -42,6 +43,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setProfile((p as Profile) ?? null);
     setDriver((d as Driver) ?? null);
     setSettings((st as AppSettings) ?? null);
+    setUsdRate((st as AppSettings | null)?.usd_rate_lbp);
     registerForPushNotifications(s.user.id).catch(() => {});
   }, []);
 

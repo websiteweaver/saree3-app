@@ -2,11 +2,14 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { AddressDetails, missingParts, type AddressRequired } from '@/components/AddressDetails';
 import { SupportFab } from '@/components/SupportFab';
 import { PaymentPicker } from '@/components/PaymentPicker';
 import { PriceBreakdown } from '@/components/PriceBreakdown';
 import { SchedulePicker } from '@/components/SchedulePicker';
 import { Button, Card, Chip, Field, Row } from '@/components/ui';
+import { listAddresses, nearestSaved, partsFromSaved, partsLine, rememberAddress, type AddressParts } from '@/lib/addresses';
+import { isMachineAddress } from '@/lib/geocode';
 import { newRequestId } from '@/lib/id';
 import { rpcErrorKey, supabase } from '@/lib/supabase';
 import { useAuth } from '@/providers/AuthProvider';
@@ -14,6 +17,14 @@ import { useI18n } from '@/providers/LanguageProvider';
 import type { Currency, PaymentMethod, Quote, ServiceType } from '@/types/db';
 
 const digits = (s: string) => s.replace(/\D/g, '');
+
+type PartParams = { Street?: string; Bldg?: string; Floor?: string; Apt?: string; Lm?: string };
+
+/** Details from a saved place if the map sent them; otherwise the street the pin landed on (never a plus code). */
+function initialParts(p: PartParams, line?: string): AddressParts {
+  const street = p.Street ?? (isMachineAddress(line) ? '' : (line ?? ''));
+  return { street, building: p.Bldg ?? '', floor: p.Floor ?? '', apartment: p.Apt ?? '', landmark: p.Lm ?? '' };
+}
 
 export default function NewOrder() {
   const { t, lang } = useI18n();
@@ -24,6 +35,9 @@ export default function NewOrder() {
     notes?: string; store?: string; goods?: string; gcur?: string; rname?: string; rphone?: string;
     // Set when the customer repeats a past order.
     repeatOf?: string;
+    // Building / floor / flat of a saved place (see client/index).
+    pStreet?: string; pBldg?: string; pFloor?: string; pApt?: string; pLm?: string;
+    dStreet?: string; dBldg?: string; dFloor?: string; dApt?: string; dLm?: string;
   }>();
   const service = params.service ?? 'PICKUP_DROPOFF';
   // URGENT = urgent moto ride: a captain drives the customer. No goods, no recipient.
@@ -49,6 +63,48 @@ export default function NewOrder() {
   const [showErrors, setShowErrors] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [scheduledFor, setScheduledFor] = useState<Date | null>(null);
+  // Street, building, floor… for each end. A restaurant/shop pickup already has its address.
+  const pickupForm = service !== 'STORE_ORDER';
+  const [pParts, setPParts] = useState<AddressParts>(() =>
+    initialParts({ Street: params.pStreet, Bldg: params.pBldg, Floor: params.pFloor, Apt: params.pApt, Lm: params.pLm }, params.pAddr));
+  const [dParts, setDParts] = useState<AddressParts>(() =>
+    initialParts({ Street: params.dStreet, Bldg: params.dBldg, Floor: params.dFloor, Apt: params.dApt, Lm: params.dLm }, params.dAddr));
+  const [pHint, setPHint] = useState<string | null>(null);
+  const [dHint, setDHint] = useState<string | null>(null);
+  const pickupReq: AddressRequired = service === 'PICKUP_DROPOFF' ? { street: true, building: true } : { street: true };
+  const dropoffReq: AddressRequired = isRide ? { street: true } : { street: true, building: true, floor: true };
+
+  // Ordering to a place used before? Fill its building/floor/flat from the customer's places.
+  useEffect(() => {
+    if (!session) return;
+    listAddresses(session.user.id).then((list) => {
+      const fill = (
+        lat: number, lng: number, had: boolean,
+        set: (f: (p: AddressParts) => AddressParts) => void, hint: (h: string) => void,
+      ) => {
+        if (had) return null;
+        const a = nearestSaved(list, lat, lng);
+        if (!a) return null;
+        const saved = partsFromSaved(a);
+        set((p) => ({
+          street: p.street || saved.street,
+          building: p.building || saved.building,
+          floor: p.floor || saved.floor,
+          apartment: p.apartment || saved.apartment,
+          landmark: p.landmark || saved.landmark,
+        }));
+        hint(t('client.addressFromSaved', { name: a.title }));
+        return a;
+      };
+      if (pickupForm) fill(coords.pLat, coords.pLng, params.pBldg != null, setPParts, setPHint);
+      const d = fill(coords.dLat, coords.dLng, params.dBldg != null, setDParts, setDHint);
+      if (d && !isRide) {
+        setRecipientName((v) => v || d.recipient_name || '');
+        setRecipientPhone((v) => v || d.recipient_phone || '');
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.user.id]);
   // Made once, when this screen opens: the same order can't be booked twice.
   const requestId = useRef(newRequestId());
 
@@ -78,6 +134,8 @@ export default function NewOrder() {
 
   // Everything needed to take the order is required.
   const missing = {
+    pickupAddress: pickupForm && Object.values(missingParts(pParts, pickupReq)).some(Boolean),
+    dropoffAddress: Object.values(missingParts(dParts, dropoffReq)).some(Boolean),
     notes: !isRide && !notes.trim(),
     storeName: service === 'STORE_ORDER' && !storeName.trim(),
     goods: !isRide && (!Number.isFinite(goodsAmount) || goodsAmount < 0),
@@ -101,10 +159,10 @@ export default function NewOrder() {
       .insert({
         client_id: session.user.id,
         service_type: service,
-        pickup_address: params.pAddr,
+        pickup_address: pickupForm ? partsLine(pParts, lang) : params.pAddr,
         pickup_lat: coords.pLat,
         pickup_lng: coords.pLng,
-        dropoff_address: params.dAddr,
+        dropoff_address: partsLine(dParts, lang),
         dropoff_lat: coords.dLat,
         dropoff_lng: coords.dLng,
         package_notes: notes.trim() || null,
@@ -141,6 +199,12 @@ export default function NewOrder() {
       setError(t(`errors.${rpcErrorKey(err.message)}`));
       return;
     }
+    // Keep these addresses in the customer's places: next time it's one tap, already filled in.
+    const uid = session.user.id;
+    (async () => {
+      await rememberAddress(uid, dParts, coords.dLat, coords.dLng, isRide ? undefined : { name: recipientName, phone: recipientPhone });
+      if (pickupForm) await rememberAddress(uid, pParts, coords.pLat, coords.pLng);
+    })();
     router.replace({ pathname: '/client/track/[id]', params: { id: data.id } });
   };
 
@@ -168,17 +232,33 @@ export default function NewOrder() {
         </Row>
 
         <ScrollView contentContainerClassName="p-4 gap-4 pb-28" keyboardShouldPersistTaps="handled">
-          <Card className="gap-3">
-            <Row className="gap-3">
-              <View className="h-3 w-3 rounded-full bg-brand" />
-              <Text className="flex-1 text-sm text-navy" numberOfLines={2}>{params.pAddr}</Text>
-            </Row>
-            <View className="mx-1 h-4 w-0.5 bg-navy/20" />
-            <Row className="gap-3">
-              <View className="h-3 w-3 rounded-full bg-navy" />
-              <Text className="flex-1 text-sm text-navy" numberOfLines={2}>{params.dAddr}</Text>
-            </Row>
-          </Card>
+          {pickupForm ? (
+            <AddressDetails
+              title={t(isRide ? 'client.pickupRideTitle' : 'client.pickupTitle')}
+              dot="pickup"
+              value={pParts}
+              onChange={setPParts}
+              required={pickupReq}
+              showErrors={showErrors}
+              savedHint={pHint}
+            />
+          ) : (
+            <Card>
+              <Row className="gap-3">
+                <View className="h-3 w-3 rounded-full bg-brand" />
+                <Text className="flex-1 text-sm text-navy" numberOfLines={2}>{params.store ? `${params.store} · ` : ''}{params.pAddr}</Text>
+              </Row>
+            </Card>
+          )}
+          <AddressDetails
+            title={t(isRide ? 'client.dropoffRideTitle' : 'client.dropoffTitle')}
+            dot="dropoff"
+            value={dParts}
+            onChange={setDParts}
+            required={dropoffReq}
+            showErrors={showErrors}
+            savedHint={dHint}
+          />
 
           {isRide ? (
             <Card>
@@ -282,7 +362,7 @@ export default function NewOrder() {
           />
         </ScrollView>
       </KeyboardAvoidingView>
-      <SupportFab context="new order" />
+      <SupportFab aboveNavBar context="new order" />
     </SafeAreaView>
   );
 }

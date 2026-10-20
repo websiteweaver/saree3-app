@@ -7,7 +7,7 @@ import { OrderChat } from '@/components/OrderChat';
 import { OrderMoney } from '@/components/OrderMoney';
 import { PendingSync } from '@/components/PendingSync';
 import { SlideToConfirm } from '@/components/SlideToConfirm';
-import { Button, Card, Row, StatusPill } from '@/components/ui';
+import { Button, Card, Row, StatusPill, useAndroidBottomInset } from '@/components/ui';
 import { openGoogleMaps, openWaze } from '@/lib/deeplinks';
 import { formatLbp } from '@/lib/format';
 import { toLatLng } from '@/lib/geo';
@@ -26,6 +26,7 @@ export default function DriverJob() {
   const [order, setOrder] = useState<Order | null>(null);
   const [people, setPeople] = useState<OrderPeople | null>(null);
   const [proof, setProof] = useState<PickedMedia | null>(null);
+  const navBar = useAndroidBottomInset();
 
   useEffect(() => {
     if (!id) return;
@@ -128,7 +129,9 @@ export default function DriverJob() {
         </Pressable>
       </SafeAreaView>
 
-      <ScrollView className="-mt-6 flex-1 rounded-t-[28px] bg-cream" contentContainerClassName="p-4 gap-3 pb-10">
+      <ScrollView className="-mt-6 flex-1 rounded-t-[28px] bg-cream" contentContainerClassName="p-4 gap-3"
+        contentContainerStyle={{ paddingBottom: 40 + navBar }}
+      >
         <PendingSync />
         <Card>
           <Row className="justify-between">

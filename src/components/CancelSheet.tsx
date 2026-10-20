@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Modal, Pressable, Text, View } from 'react-native';
-import { Button, Card, Field, Row } from './ui';
+import { Button, Card, Field, Row, useAndroidBottomInset } from './ui';
 import { rpcErrorKey, supabase } from '@/lib/supabase';
 import { useI18n } from '@/providers/LanguageProvider';
 import type { CancelReason } from '@/types/db';
@@ -23,6 +23,7 @@ type Props = {
  */
 export function CancelSheet({ visible, orderId, afterPickup, onClose, onCancelled, onSupport }: Props) {
   const { t, row } = useI18n();
+  const navBar = useAndroidBottomInset();
   const [reason, setReason] = useState<CancelReason | null>(null);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -48,7 +49,7 @@ export function CancelSheet({ visible, orderId, afterPickup, onClose, onCancelle
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <Pressable onPress={onClose} className="flex-1 justify-end bg-black/40">
-        <Pressable onPress={() => {}} className="rounded-t-3xl bg-cream p-5 pb-8">
+        <Pressable onPress={() => {}} className="rounded-t-3xl bg-cream p-5" style={{ paddingBottom: 32 + navBar }}>
           <View className="mb-3 h-1.5 w-12 self-center rounded-full bg-gray-300" />
 
           {afterPickup ? (

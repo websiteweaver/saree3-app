@@ -1,5 +1,6 @@
 import { Tabs } from 'expo-router';
 import { Text } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useI18n } from '@/providers/LanguageProvider';
 
 const icon = (e: string) => ({ focused }: { focused: boolean }) => (
@@ -8,13 +9,15 @@ const icon = (e: string) => ({ focused }: { focused: boolean }) => (
 
 export default function MerchantLayout() {
   const { t } = useI18n();
+  // Keep the tabs above Android's on-screen buttons / gesture bar (same as the client and driver tabs).
+  const insets = useSafeAreaInsets();
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: '#161616',
         tabBarInactiveTintColor: '#8A8A8A',
-        tabBarStyle: { height: 64, paddingBottom: 8, borderTopWidth: 0 },
+        tabBarStyle: { height: 64 + insets.bottom, paddingBottom: 8 + insets.bottom, borderTopWidth: 0 },
         tabBarLabelStyle: { fontWeight: '700' },
       }}
     >

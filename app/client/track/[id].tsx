@@ -9,7 +9,7 @@ import { PaymentBadge } from '@/components/PaymentPicker';
 import { PriceBreakdown } from '@/components/PriceBreakdown';
 import { RateOrder } from '@/components/RateOrder';
 import { SupportFab } from '@/components/SupportFab';
-import { Button, Card, Row, StatusPill } from '@/components/ui';
+import { Button, Card, Row, StatusPill, useAndroidBottomInset } from '@/components/ui';
 import { formatTime } from '@/lib/format';
 import { toLatLng } from '@/lib/geo';
 import { openWhatsApp } from '@/lib/deeplinks';
@@ -27,6 +27,7 @@ export default function TrackOrder() {
   const { session, settings } = useAuth();
   const { order, setOrder, driver, driverProfile, trail } = useLiveOrder(id);
   const [cancelling, setCancelling] = useState(false);
+  const navBar = useAndroidBottomInset();
 
   const pickup = order ? { latitude: Number(order.pickup_lat), longitude: Number(order.pickup_lng) } : null;
   const dropoff = order ? { latitude: Number(order.dropoff_lat), longitude: Number(order.dropoff_lng) } : null;
@@ -88,7 +89,9 @@ export default function TrackOrder() {
         </Pressable>
       </SafeAreaView>
 
-      <ScrollView className="-mt-6 flex-1 rounded-t-[28px] bg-cream" contentContainerClassName="p-4 gap-4 pb-28">
+      <ScrollView className="-mt-6 flex-1 rounded-t-[28px] bg-cream" contentContainerClassName="p-4 gap-4"
+        contentContainerStyle={{ paddingBottom: 112 + navBar }}
+      >
         <Card>
           <Row className="justify-between">
             <Text className="flex-1 text-xl font-black text-navy">{headline}</Text>
@@ -204,7 +207,7 @@ export default function TrackOrder() {
           openWhatsApp(settings?.human_support_whatsapp ?? '96181865658', `#${order.id.slice(0, 8)}`);
         }}
       />
-      <SupportFab context={`#${order.id.slice(0, 8)}`} />
+      <SupportFab aboveNavBar context={`#${order.id.slice(0, 8)}`} />
     </View>
   );
 }

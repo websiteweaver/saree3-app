@@ -1,6 +1,17 @@
-import { ActivityIndicator, Pressable, Text, TextInput, View, type TextInputProps, Image } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, Text, TextInput, View, type TextInputProps, Image } from 'react-native';
 import type { ReactNode } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useI18n } from '@/providers/LanguageProvider';
+
+/**
+ * Height of Android's on-screen buttons / gesture bar. Android draws the app
+ * behind it (edge-to-edge), so anything pinned to the bottom must sit above it.
+ * iOS returns 0: those screens keep their normal iPhone layout.
+ */
+export function useAndroidBottomInset() {
+  const insets = useSafeAreaInsets();
+  return Platform.OS === 'android' ? insets.bottom : 0;
+}
 
 type ButtonProps = {
   title: string;

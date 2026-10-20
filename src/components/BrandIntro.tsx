@@ -1,59 +1,34 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useEffect, useRef, useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
-const SEEN = 'saree3.intro.seen.v3'; // v3: new black/orange intro, so everyone sees it once more
-const INTRO = require('../../assets/intro-v2.mp4');
-const POSTER = require('../../assets/intro-poster-v2.jpg');
-/** If the video hasn't finished by then, get out of the way anyway. */
-const HARD_STOP_MS = 6000;
+const INTRO = require('../../assets/intro-v3.mp4');
+const POSTER = require('../../assets/intro-poster-v3.jpg');
+/** Safety net: if the video never reports that it ended, get out of the way anyway. */
+const HARD_STOP_MS = 9000;
 
-type Phase = 'checking' | 'playing' | 'done';
+type Phase = 'playing' | 'done';
 
 /**
- * The SAREE3 opening: the logo animation, once, the first time this phone
- * opens the app. Every launch after that goes straight to the map — a courier
- * app is opened in a hurry, and nobody should wait six seconds to send a
- * parcel they have already sent fifty times.
+ * The SAREE3 opening: the logo animation, with its sound, every time the app
+ * starts (not when it simply comes back from the background). A tap skips it.
  *
- * It is also its own safety net: if the flag can't be read, the video won't
- * load, or it simply never ends, the app appears anyway.
+ * It is also its own safety net: if the video won't load, errors, or never
+ * ends, the app appears anyway.
  */
 export function BrandIntro({ children }: { children: React.ReactNode }) {
-  const [phase, setPhase] = useState<Phase>('checking');
+  const [phase, setPhase] = useState<Phase>('playing');
   const finished = useRef(false);
+  // Browsers start videos muted; on the website the first click turns the sound on and replays it.
+  const [soundOn, setSoundOn] = useState(Platform.OS !== 'web');
+  const [round, setRound] = useState(0);
 
   const player = useVideoPlayer(INTRO, (p) => {
     p.loop = false;
-    p.muted = false; // the phone's own volume and silent switch still decide
+    // Sound on in the app. Browsers refuse to autoplay sound, so the website version starts muted.
+    p.muted = Platform.OS === 'web';
+    p.volume = 1;
   });
-
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      let seen = true; // if storage is unreadable, skip the intro rather than repeat it
-      try {
-        seen = (await AsyncStorage.getItem(SEEN)) === '1';
-      } catch {
-        seen = false;
-      }
-      if (!alive) return;
-      if (seen) {
-        setPhase('done');
-        return;
-      }
-      setPhase('playing');
-      try {
-        await AsyncStorage.setItem(SEEN, '1');
-      } catch {
-        // showing it twice is a small price; blocking the app is not
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   const end = () => {
     if (finished.current) return;
@@ -85,7 +60,19 @@ export function BrandIntro({ children }: { children: React.ReactNode }) {
       failed.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase]);
+  }, [phase, round]);
+
+  const onTap = () => {
+    if (soundOn) return end();
+    try {
+      player.muted = false;
+      player.currentTime = 0;
+      setSoundOn(true);
+      setRound((r) => r + 1); // restart the timers for the replay
+    } catch {
+      end();
+    }
+  };
 
   return (
     <View style={{ flex: 1 }}>
@@ -94,7 +81,7 @@ export function BrandIntro({ children }: { children: React.ReactNode }) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="SAREE3"
-          onPress={end}
+          onPress={onTap}
           style={[StyleSheet.absoluteFill, styles.stage]}
         >
           {/* The poster shows instantly, so the first frame is never a black gap. */}
@@ -108,7 +95,7 @@ export function BrandIntro({ children }: { children: React.ReactNode }) {
             allowsPictureInPicture={false}
           />
           <View style={styles.skip} pointerEvents="none">
-            <Text style={styles.skipText}>{Platform.OS === 'web' ? 'Click to skip' : 'Tap to skip'}</Text>
+            <Text style={styles.skipText}>{!soundOn ? '🔊 Click for sound' : Platform.OS === 'web' ? 'Click to skip' : 'Tap to skip'}</Text>
           </View>
         </Pressable>
       ) : null}
@@ -119,7 +106,7 @@ export function BrandIntro({ children }: { children: React.ReactNode }) {
 const styles = StyleSheet.create({
   // The video's own background is this exact black, so the bars above and
   // below it are invisible.
-  stage: { backgroundColor: '#050505', alignItems: 'center', justifyContent: 'center' },
+  stage: { backgroundColor: '#000000', alignItems: 'center', justifyContent: 'center' },
   video: { width: '100%', height: '100%' },
   skip: { position: 'absolute', bottom: 34, alignSelf: 'center' },
   skipText: { color: 'rgba(255,255,255,0.55)', fontSize: 12, letterSpacing: 0.4 },

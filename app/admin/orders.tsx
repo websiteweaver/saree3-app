@@ -121,6 +121,10 @@ export default function AdminOrders() {
                     if (fee != null) act(() => supabase.rpc('admin_override_fee', { p_order_id: o.id, p_fee_lbp: fee }));
                   }} />
               ) : null}
+              {['ASSIGNED', 'PICKED_UP'].includes(o.status) && o.driver_id ? (
+                <Button title={`✅ ${t('admin.markDelivered')}`} variant="navy" className="h-10"
+                  onPress={() => act(() => supabase.rpc('admin_complete_order', { p_order_id: o.id }))} />
+              ) : null}
               {['PENDING', 'ASSIGNED'].includes(o.status) ? (
                 <Button title={t('client.track.cancelOrder')} variant="ghost" className="h-10"
                   onPress={() => act(() => supabase.rpc('cancel_order', { p_order_id: o.id }))} />

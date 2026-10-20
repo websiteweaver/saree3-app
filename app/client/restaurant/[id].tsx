@@ -108,7 +108,7 @@ export default function RestaurantMenu() {
   return (
     <SafeAreaView edges={['top']} className="flex-1 bg-cream">
       <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerClassName="gap-4 p-4" contentContainerStyle={{ paddingBottom: count ? 280 : 40 }}>
+        <ScrollView contentContainerClassName="gap-4 p-4" contentContainerStyle={{ paddingBottom: (count ? 280 : 40) + (Platform.OS === 'android' ? insets.bottom : 0) }}>
           <Row className="items-center gap-3">
             <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel={t('common.back')} className="h-10 w-10 items-center justify-center rounded-full bg-white">
               <Text className="text-lg text-navy">{lang === 'ar' ? '→' : '←'}</Text>

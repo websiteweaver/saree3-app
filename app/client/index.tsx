@@ -7,16 +7,28 @@ import { AppMap } from '@/components/AppMap';
 import { SupportFab } from '@/components/SupportFab';
 import { ServicePicker } from '@/components/ServicePicker';
 import { Button, Card, Row } from '@/components/ui';
-import { ADDRESS_ICON, addressLine, listAddresses, markUsed } from '@/lib/addresses';
+import { ADDRESS_ICON, addressLine, listAddresses, markUsed, partsFromSaved, type AddressParts } from '@/lib/addresses';
 import { formatLbp } from '@/lib/format';
-import { coordsLabel, reverseGeocode } from '@/lib/geocode';
+import { coordsLabel, isMachineAddress, reverseGeocode } from '@/lib/geocode';
 import { BEIRUT_CENTER, type LatLng } from '@/lib/geo';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/providers/AuthProvider';
 import { useI18n } from '@/providers/LanguageProvider';
 import type { ClientAddress, Quote, ServiceType } from '@/types/db';
 
-type Point = LatLng & { address: string; recipientName?: string; recipientPhone?: string };
+type Point = LatLng & { address: string; recipientName?: string; recipientPhone?: string; parts?: AddressParts };
+
+/** Saved-place details travel to the order screen so the customer doesn't type them again. */
+const partParams = (prefix: 'p' | 'd', parts?: AddressParts) =>
+  parts
+    ? {
+        [`${prefix}Street`]: parts.street,
+        [`${prefix}Bldg`]: parts.building,
+        [`${prefix}Floor`]: parts.floor,
+        [`${prefix}Apt`]: parts.apartment,
+        [`${prefix}Lm`]: parts.landmark,
+      }
+    : {};
 
 /** Client home: pick service → drop pickup pin → drop drop-off pin. */
 export default function ClientHome() {
@@ -136,6 +148,8 @@ export default function ClientHome() {
         dAddr: point.address,
         rname: point.recipientName ?? '',
         rphone: point.recipientPhone ?? '',
+        ...partParams('p', pickup!.parts),
+        ...partParams('d', point.parts),
         ...(fromMenu ?? {}),
       },
     });
@@ -152,6 +166,7 @@ export default function ClientHome() {
       address: addressLine(a, lang),
       recipientName: a.recipient_name ?? undefined,
       recipientPhone: a.recipient_phone ?? undefined,
+      parts: partsFromSaved(a),
     });
   };
 
@@ -252,7 +267,7 @@ export default function ClientHome() {
             <Pressable onPress={() => { setStep('pickup'); setCenterOn(pickup); setPickup(null); setFromMenu(null); }}>
               <View className={`${row} items-center gap-3`}>
                 <View className="h-3 w-3 rounded-full bg-brand" />
-                <Text numberOfLines={1} className="flex-1 text-sm text-gray-500">{pickup.address}</Text>
+                <Text numberOfLines={1} className="flex-1 text-sm text-gray-500">{isMachineAddress(pickup.address) ? `📍 ${t('client.pinnedPlace')}` : pickup.address}</Text>
               </View>
             </Pressable>
           ) : null}
@@ -260,7 +275,9 @@ export default function ClientHome() {
             <View className={`h-3 w-3 rounded-full ${step === 'pickup' ? 'bg-brand' : 'bg-navy'}`} />
             <View className="flex-1">
               <Text className="text-xs font-semibold text-gray-400">{step === 'pickup' ? t('client.whereFrom') : t('client.whereTo')}</Text>
-              <Text numberOfLines={2} className="text-base font-bold text-navy">{address || t('client.moveMap')}</Text>
+              <Text numberOfLines={2} className="text-base font-bold text-navy">
+                {!address ? t('client.moveMap') : isMachineAddress(address) ? `📍 ${t('client.pinnedPlace')}` : address}
+              </Text>
             </View>
           </Row>
           {pickup && feeQuote ? (

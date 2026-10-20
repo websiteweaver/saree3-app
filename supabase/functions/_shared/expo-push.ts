@@ -40,7 +40,13 @@ export async function sendExpoPush(supabase: SupabaseClient, messages: PushMessa
   return results;
 }
 
-export const formatLbp = (n: number) => `${Math.round(n).toLocaleString('en-US')} LBP`;
+/** Prices go out in dollars and Lebanese pounds: 268500 → "$3 · 268,500 ل.ل". */
+export const USD_RATE = Number(Deno.env.get('USD_RATE_LBP') ?? '') || 89500;
+export const dollars = (lbpAmount: number, rate = USD_RATE) => {
+  const cents = Math.round((lbpAmount / rate) * 100);
+  return cents % 100 === 0 ? `$${cents / 100}` : `$${(cents / 100).toFixed(2)}`;
+};
+export const formatLbp = (n: number, rate = USD_RATE) => `${dollars(n, rate)} · ${Math.round(n).toLocaleString('en-US')} L.L`;
 
 export const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });

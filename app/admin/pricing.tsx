@@ -9,19 +9,20 @@ import { useI18n } from '@/providers/LanguageProvider';
 import type { AppSettings, Zone } from '@/types/db';
 
 const NUMERIC_FIELDS: { key: keyof AppSettings; label: string }[] = [
-  { key: 'beirut_flat_lbp', label: 'Beirut zone flat fee (LBP)' },
-  { key: 'greater_beirut_flat_lbp', label: 'Greater Beirut flat fee (LBP)' },
-  { key: 'outside_base_lbp', label: 'Outside base fee (LBP)' },
+  // Fees in dollars; the app works out the L.L from the rate below.
+  { key: 'beirut_flat_usd', label: 'Beirut zone flat fee ($)' },
+  { key: 'greater_beirut_flat_usd', label: 'Greater Beirut flat fee ($)' },
+  { key: 'outside_base_usd', label: 'Outside base fee ($)' },
   { key: 'outside_free_km', label: 'Km included in base' },
-  { key: 'per_km_near_lbp', label: 'Per km — near band (LBP)' },
+  { key: 'per_km_near_usd', label: 'Per km — near band ($)' },
   { key: 'near_km_band', label: 'Near band length (km)' },
-  { key: 'per_km_far_lbp', label: 'Per km — after band (LBP)' },
+  { key: 'per_km_far_usd', label: 'Per km — after band ($)' },
   { key: 'road_factor', label: 'Road distance factor' },
-  { key: 'urgent_surcharge_lbp', label: 'Urgent moto ride extra (LBP, 0 = same as delivery)' },
-  { key: 'store_order_surcharge_lbp', label: 'Store order surcharge (LBP)' },
+  { key: 'urgent_surcharge_usd', label: 'Urgent moto ride extra ($, 0 = same as delivery)' },
+  { key: 'store_order_surcharge_usd', label: 'Store order surcharge ($)' },
   { key: 'night_surcharge_pct', label: 'Night surcharge 00:00–06:00 (%)' },
-  { key: 'round_to_lbp', label: 'Round fees to (LBP)' },
-  { key: 'usd_rate_lbp', label: 'USD rate (LBP)' },
+  { key: 'round_to_usd', label: 'Round fees up to ($)' },
+  { key: 'usd_rate_lbp', label: 'Dollar rate (L.L for $1)' },
   { key: 'driver_share_pct', label: 'Driver share (%)' },
   { key: 'default_credit_limit_lbp', label: 'Default driver credit limit (LBP)' },
   { key: 'offer_timeout_seconds', label: 'Offer timeout (seconds)' },
@@ -35,6 +36,7 @@ export default function AdminPricing() {
   const [s, setS] = useState<AppSettings | null>(null);
   const [zones, setZones] = useState<Zone[]>([]);
   const [saving, setSaving] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
 
   useEffect(() => {
     supabase.from('app_settings').select('*').eq('id', 1).single().then(({ data }) => setS(data as AppSettings));
@@ -51,7 +53,7 @@ export default function AdminPricing() {
   };
 
   const saveZone = async (z: Zone) => {
-    await supabase.from('zones').update({ flat_price_lbp: z.flat_price_lbp, radius_km: z.radius_km, is_active: z.is_active }).eq('id', z.id);
+    await supabase.from('zones').update({ flat_price_usd: z.flat_price_usd, radius_km: z.radius_km, is_active: z.is_active }).eq('id', z.id);
   };
 
   const toggle = (key: 'second_order_free' | 'require_proof_of_delivery' | 'wa_notify_recipients', label: string) => (
@@ -70,8 +72,13 @@ export default function AdminPricing() {
           <Row className="flex-wrap gap-x-4">
             {NUMERIC_FIELDS.map((f) => (
               <View key={f.key} className="min-w-[220px] flex-1">
-                <Field label={f.label} keyboardType="numeric" value={String(s[f.key] ?? '')}
-                  onChangeText={(v) => setS({ ...s, [f.key]: Number(v.replace(/[^\d.]/g, '')) })} />
+                <Field label={f.label} keyboardType="decimal-pad" value={drafts[f.key] ?? String(s[f.key] ?? '')}
+                  onChangeText={(v) => {
+                    // Keep what's typed ("0." on the way to "0.25"); store the number.
+                    const clean = v.replace(/[^\d.]/g, '');
+                    setDrafts({ ...drafts, [f.key]: clean });
+                    setS({ ...s, [f.key]: clean === '' ? null : Number(clean) });
+                  }} />
               </View>
             ))}
           </Row>
@@ -106,10 +113,10 @@ export default function AdminPricing() {
               <Text className="w-32 text-xs text-gray-500">{z.region}</Text>
               <TextInput
                 className="w-36 rounded-lg bg-cream px-2 py-1 text-navy"
-                placeholder="flat LBP"
-                keyboardType="numeric"
-                value={z.flat_price_lbp ? String(z.flat_price_lbp) : ''}
-                onChangeText={(v) => setZones(zones.map((x, j) => (j === i ? { ...x, flat_price_lbp: v ? Number(v.replace(/\D/g, '')) : null } : x)))}
+                placeholder="flat $"
+                keyboardType="decimal-pad"
+                value={z.flat_price_usd != null ? String(z.flat_price_usd) : ''}
+                onChangeText={(v) => setZones(zones.map((x, j) => (j === i ? { ...x, flat_price_usd: v ? Number(v.replace(/[^\d.]/g, '')) : null } : x)))}
                 onBlur={() => saveZone(zones[i])}
               />
               <TextInput

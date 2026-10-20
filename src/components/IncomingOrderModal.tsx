@@ -4,7 +4,7 @@ import type { IncomingOffer } from '@/hooks/useIncomingOffers';
 import { formatKm, formatLbp } from '@/lib/format';
 import { useI18n } from '@/providers/LanguageProvider';
 import { OrderMoney } from './OrderMoney';
-import { Button, Row } from './ui';
+import { Button, Row, useAndroidBottomInset } from './ui';
 
 type Props = {
   incoming: IncomingOffer | null;
@@ -15,6 +15,7 @@ type Props = {
 /** Full-screen dispatch alert with a 30-second countdown. */
 export function IncomingOrderModal({ incoming, onAccept, onDecline }: Props) {
   const { t, lang } = useI18n();
+  const navBar = useAndroidBottomInset();
   const [now, setNow] = useState(Date.now());
   const [accepting, setAccepting] = useState(false);
 
@@ -43,7 +44,7 @@ export function IncomingOrderModal({ incoming, onAccept, onDecline }: Props) {
   return (
     <Modal visible transparent animationType="slide">
       <View className="flex-1 justify-end bg-navy-deep/70">
-        <View className="rounded-t-[32px] bg-white p-6 pb-10">
+        <View className="rounded-t-[32px] bg-white p-6" style={{ paddingBottom: 40 + navBar }}>
           <View className="h-2 overflow-hidden rounded-full bg-navy/10">
             <View style={{ width: `${pct * 100}%` }} className={`h-2 rounded-full ${left <= 10 ? 'bg-danger' : 'bg-brand'}`} />
           </View>
@@ -66,8 +67,8 @@ export function IncomingOrderModal({ incoming, onAccept, onDecline }: Props) {
           </Row>
 
           <View className="mt-4 gap-2">
-            <Text numberOfLines={2} className="text-base text-navy">🟠 {order.pickup_address}</Text>
-            <Text numberOfLines={2} className="text-base text-navy">🔵 {order.dropoff_address}</Text>
+            <Text numberOfLines={3} className="text-base text-navy">🟠 {order.pickup_address}</Text>
+            <Text numberOfLines={3} className="text-base text-navy">🔵 {order.dropoff_address}</Text>
             {order.package_notes && order.package_notes !== '🏍️' ? <Text numberOfLines={2} className="text-sm text-gray-500">📝 {order.package_notes}</Text> : null}
           </View>
 

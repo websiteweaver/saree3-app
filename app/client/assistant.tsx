@@ -1,12 +1,5 @@
-import {
-  createAudioPlayer,
-  RecordingPresets,
-  type AudioPlayer,
-  requestRecordingPermissionsAsync,
-  setAudioModeAsync,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from 'expo-audio';
+import { createAudioPlayer, type AudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import * as Clipboard from 'expo-clipboard';
 import * as Location from 'expo-location';
 import { useLocalSearchParams } from 'expo-router';
@@ -22,14 +15,21 @@ import { useI18n } from '@/providers/LanguageProvider';
 
 const ASSISTANT_LINK = 'saree3://client/assistant';
 
-/** "Talk to SAREE3": hold the mic, say what you need, the app fills in the order. */
+/**
+ * "Talk to SAREE3": tap the mic, say what you need, the app fills in the order.
+ *
+ * Listening uses the phone's own speech recognition (Google on Android, Apple
+ * on iPhone, the browser on the web): free, fast, and it understands Lebanese
+ * Arabic. Only the spoken *reply* needs the paid voice service, and that stays
+ * behind the admin switch app_settings.assistant_voice.
+ */
 export default function Assistant() {
   const { t, lang, list } = useI18n();
   const { settings } = useAuth();
   const params = useLocalSearchParams<{ listen?: string }>();
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const state = useAudioRecorderState(recorder);
-  const [ready, setReady] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [canListen, setCanListen] = useState(true);
+  const heard = useRef('');
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState('');
   const [answer, setAnswer] = useState('');
@@ -63,22 +63,17 @@ export default function Assistant() {
     [stopVoice],
   );
   const examples = list<string>('assistant.examples');
-  // Voice (mic + spoken replies) needs OpenAI; admins switch it on in app_settings.assistant_voice.
+  // Spoken replies need OpenAI; admins switch them on in app_settings.assistant_voice.
   const voiceOn = !!settings?.assistant_voice;
   const support = () => openWhatsApp(settings?.support_whatsapp ?? '96176358880', 'SAREE3');
 
   useEffect(() => {
-    if (!voiceOn) return; // don't ask for the microphone while voice is switched off
-    (async () => {
-      const perm = await requestRecordingPermissionsAsync();
-      if (!perm.granted) {
-        setError(t('assistant.micDenied'));
-        return;
-      }
-      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      setReady(true);
-    })();
-  }, [voiceOn, t]);
+    try {
+      setCanListen(ExpoSpeechRecognitionModule.isRecognitionAvailable());
+    } catch {
+      setCanListen(false);
+    }
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -93,7 +88,7 @@ export default function Assistant() {
   }, [t]);
 
   const send = useCallback(
-    async (payload: { text?: string; audioUri?: string }) => {
+    async (payload: { text?: string }) => {
       setBusy(true);
       setError(null);
       setAction(null);
@@ -110,30 +105,62 @@ export default function Assistant() {
       if (speakBack && out.audio_url) playVoice(out.audio_url);
       if (out.action) setTimeout(() => runAssistantAction(out.action as AssistantAction, support), 900);
     },
-    [lang, speakBack, t, support, playVoice],
+    [lang, speakBack, voiceOn, t, support, playVoice],
   );
 
+  // Live words while speaking; the final words go straight to the assistant.
+  useSpeechRecognitionEvent('start', () => setListening(true));
+  useSpeechRecognitionEvent('end', () => {
+    setListening(false);
+    const text = heard.current.trim();
+    heard.current = '';
+    if (text) send({ text });
+  });
+  useSpeechRecognitionEvent('result', (e) => {
+    const text = e.results[0]?.transcript ?? '';
+    heard.current = text;
+    setSaid(text);
+  });
+  useSpeechRecognitionEvent('error', (e) => {
+    setListening(false);
+    heard.current = '';
+    if (e.error === 'aborted') return;
+    setError(t(e.error === 'not-allowed' ? 'assistant.micDenied' : 'assistant.failed'));
+  });
+
   const toggleRecording = useCallback(async () => {
-    if (!ready || busy) return;
-    if (state.isRecording) {
-      await recorder.stop();
-      const uri = recorder.uri;
-      if (uri) await send({ audioUri: uri });
+    if (busy) return;
+    if (listening) {
+      ExpoSpeechRecognitionModule.stop(); // the final words arrive, then 'end' sends them
+      return;
+    }
+    const perm = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
+    if (!perm.granted) {
+      setError(t('assistant.micDenied'));
       return;
     }
     stopVoice();
+    setError(null);
     setSaid('');
     setAnswer('');
-    await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-    await recorder.prepareToRecordAsync();
-    recorder.record();
-  }, [ready, busy, state.isRecording, recorder, send]);
+    setAction(null);
+    heard.current = '';
+    ExpoSpeechRecognitionModule.start({
+      lang: lang === 'en' ? 'en-US' : 'ar-LB',
+      interimResults: true,
+      continuous: false,
+      maxAlternatives: 1,
+      // Place names the recognizer should expect.
+      contextualStrings: ['سريع', 'Saree3', 'الحمرا', 'الأشرفية', 'جونيه', 'بدارو', 'فردان', 'الضاحية', 'الحازمية', 'صيدا'],
+      androidIntentOptions: { EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 2500 },
+    });
+  }, [busy, listening, lang, stopVoice, t]);
 
   // Opened by a voice shortcut ("Hey Siri, talk to Saree3") → start listening.
   useEffect(() => {
-    if (voiceOn && params.listen === '1' && ready && !state.isRecording) toggleRecording();
+    if (params.listen === '1' && canListen && !listening) toggleRecording();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.listen, ready]);
+  }, [params.listen, canListen]);
 
   const sendTyped = () => {
     const text = typed.trim();
@@ -143,7 +170,7 @@ export default function Assistant() {
     send({ text });
   };
 
-  const status = busy ? t('assistant.thinking') : state.isRecording ? t('assistant.listening') : t('assistant.tapToTalk');
+  const status = busy ? t('assistant.thinking') : listening ? t('assistant.listening') : t('assistant.tapToTalk');
 
   return (
     <SafeAreaView className="flex-1 bg-cream">
@@ -153,26 +180,28 @@ export default function Assistant() {
           <Text className="text-gray-500">{t('assistant.subtitle')}</Text>
         </View>
 
-        {!voiceOn ? (
+        {!canListen ? (
           <Card className="bg-brand-light">
-            <Text className="text-center font-bold text-navy">🎤 {t('assistant.voiceSoon')}</Text>
+            <Text className="text-center font-bold text-navy">🎤 {t('assistant.voiceUnavailable')}</Text>
           </Card>
         ) : null}
 
-        {voiceOn ? (
+        {canListen ? (
         <View className="items-center gap-3 py-2">
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={status}
             onPress={toggleRecording}
-            disabled={!ready || busy}
+            disabled={busy}
             style={{ shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 6 }}
-            className={`h-32 w-32 items-center justify-center rounded-full ${state.isRecording ? 'bg-brand' : busy ? 'bg-gray-400' : 'bg-navy'}`}
+            className={`h-32 w-32 items-center justify-center rounded-full ${listening ? 'bg-brand' : busy ? 'bg-gray-400' : 'bg-navy'}`}
           >
-            <Text className="text-5xl">{state.isRecording ? '⏹️' : '🎤'}</Text>
+            <Text className="text-5xl">{listening ? '⏹️' : '🎤'}</Text>
           </Pressable>
           <Text className="font-bold text-navy">{status}</Text>
-          <Chip label={speakBack ? t('assistant.speakOn') : t('assistant.speakOff')} active={speakBack} onPress={() => { stopVoice(); setSpeakBack(!speakBack); }} />
+          {voiceOn ? (
+            <Chip label={speakBack ? t('assistant.speakOn') : t('assistant.speakOff')} active={speakBack} onPress={() => { stopVoice(); setSpeakBack(!speakBack); }} />
+          ) : null}
         </View>
         ) : null}
 

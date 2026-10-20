@@ -2,7 +2,7 @@
 // a push in the app, and a WhatsApp message if they booked on WhatsApp.
 import { isServiceCall } from '../_shared/keys.ts';
 import { adminClient, json, sendExpoPush } from '../_shared/expo-push.ts';
-import { firstName, sendTemplateLogged, sendTextLogged, windowOpen } from '../_shared/whatsapp.ts';
+import { firstName, lbp, sendTemplateLogged, sendTextLogged, windowOpen } from '../_shared/whatsapp.ts';
 
 type Copy = Record<string, { ar: [string, string]; en: [string, string] }>;
 
@@ -142,7 +142,7 @@ async function whatsappRestaurant(supabase: any, order: any) {
     : { data: null };
   // Template values can't hold line breaks: one line, items separated by " · ".
   const items = String(order.package_notes ?? '').split(/\n+/).map((l) => l.trim()).filter(Boolean).join(' · ').slice(0, 900) || '-';
-  const total = `${Math.round(Number(order.item_price_lbp ?? 0)).toLocaleString('en-US')} ل.ل`;
+  const total = lbp(Number(order.item_price_lbp ?? 0), 'ar');
   const ref = String(order.id).slice(0, 6).toUpperCase();
   const r = await sendTemplateLogged(supabase, contact, 'saree3_restaurant_order', 'ar', [ref, items, total, firstName(driver?.full_name) || 'سريع'], {
     order_id: order.id,

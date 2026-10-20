@@ -8,6 +8,7 @@
 //   WA_GRAPH_VERSION    optional, defaults to v25.0
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { renderTemplate, TEMPLATES, type TemplateName } from './wa-templates.ts';
+import { dollars } from './expo-push.ts';
 
 export type Lang = 'ar' | 'en';
 export type WaResult = { id?: string; error?: string };
@@ -142,7 +143,7 @@ export async function validSignature(raw: string, header: string | null) {
   return diff === 0;
 }
 
-export const lbp = (n: number, lang: Lang) => `${Math.round(n).toLocaleString('en-US')} ${lang === 'ar' ? 'ل.ل' : 'LBP'}`;
+export const lbp = (n: number, lang: Lang) => `${dollars(n)} · ${Math.round(n).toLocaleString('en-US')} ${lang === 'ar' ? 'ل.ل' : 'L.L'}`;
 export const firstName = (s: string | null | undefined) => (s ?? '').trim().split(/\s+/)[0] || '';
 
 /** Downloads a media file (voice note, image) a person sent: id → short-lived URL → bytes. */

@@ -16,7 +16,18 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   name: 'SAREE3 سريع',
   slug: 'saree3',
   scheme: 'saree3',
-  version: '1.0.0',
+  // Raise this (1.1.0 → 1.2.0…) whenever a store build adds native code (a new library,
+  // a new permission). Over-the-air updates only go to phones with the same version, so
+  // an update can never land on an app it doesn't fit.
+  version: '1.1.0',
+  // Over-the-air updates (EAS Update): screen and text changes reach phones without a
+  // Play Store release.
+  runtimeVersion: { policy: 'appVersion' },
+  updates: {
+    url: `https://u.expo.dev/${EAS_PROJECT_ID}`,
+    checkAutomatically: 'ON_LOAD',
+    fallbackToCacheTimeout: 0, // never make anyone wait for a download at launch
+  },
   orientation: 'portrait',
   icon: './assets/icon.png',
   userInterfaceStyle: 'light',
@@ -80,6 +91,14 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
         photosPermission: 'SAREE3 needs your photos to attach payment receipts.',
         cameraPermission: 'SAREE3 drivers take a photo of each package as proof of delivery.',
         microphonePermission: 'Used when recording a short proof-of-delivery video.',
+      },
+    ],
+    [
+      'expo-speech-recognition',
+      {
+        microphonePermission: 'SAREE3 listens when you talk to the assistant instead of typing.',
+        speechRecognitionPermission: 'SAREE3 turns what you say to the assistant into text.',
+        androidSpeechServicePackages: ['com.google.android.googlequicksearchbox', 'com.google.android.as', 'com.google.android.tts'],
       },
     ],
     'expo-localization',

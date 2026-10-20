@@ -77,16 +77,33 @@ export async function searchPlaces(query: string, near?: LatLng | null, lang: 'a
   return features.map(toPlace).filter((p): p is Place => !!p);
 }
 
-/** Describe a dropped pin. Falls back to the coordinates, which are always valid. */
+// Google "plus codes" like VFMM+7J4. Android's geocoder returns one as the
+// place "name" when a pin isn't on a named building. Nobody can read them.
+const PLUS_CODE = /^[23456789CFGHJMPQRVWX]{2,8}\+[23456789CFGHJMPQRVWX]{0,3}\b/i;
+const COORDS = /^-?\d{1,3}\.\d+,\s*-?\d{1,3}\.\d+$/;
+
+export const isPlusCode = (s?: string | null) => !!s && PLUS_CODE.test(s.trim());
+
+/** True for text a person can't use as an address (plus codes, raw coordinates, nothing). */
+export function isMachineAddress(s?: string | null): boolean {
+  const v = (s ?? '').trim();
+  return !v || PLUS_CODE.test(v) || COORDS.test(v);
+}
+
+const human = (parts: (string | null | undefined)[]) =>
+  parts
+    .map((v) => (v ?? '').trim())
+    .filter((v) => v && !isPlusCode(v) && !/^\d+$/.test(v)) // drop plus codes and bare house numbers
+    .filter((v, i, a) => a.indexOf(v) === i)
+    .join('، ');
+
+/** Describe a dropped pin: street, area, city. Falls back to the coordinates, never a plus code. */
 export async function reverseGeocode(point: LatLng): Promise<string> {
   if (Platform.OS !== 'web') {
     try {
       const [r] = await Location.reverseGeocodeAsync(point);
       if (r) {
-        const line = [r.name, r.street, r.district ?? r.subregion, r.city]
-          .filter(Boolean)
-          .filter((v, i, a) => a.indexOf(v) === i)
-          .join('، ');
+        const line = human([r.street, r.name, r.district ?? r.subregion, r.city]);
         if (line) return line;
       }
     } catch {
@@ -95,7 +112,8 @@ export async function reverseGeocode(point: LatLng): Promise<string> {
   }
   const json = await getJson(`${BASE}/reverse?lat=${point.latitude}&lon=${point.longitude}&lang=en`);
   const place = (json?.features ?? []).map(toPlace).find((p: Place | null): p is Place => !!p);
-  return place ? [place.label, place.detail].filter(Boolean).join('، ') : coords(point);
+  const line = place ? human([place.label, ...place.detail.split('، ')]) : '';
+  return line || coords(point);
 }
 
 export const coordsLabel = coords;

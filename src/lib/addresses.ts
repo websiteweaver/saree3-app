@@ -73,3 +73,97 @@ export const ADDRESS_ICON: Record<ClientAddress['kind'], string> = {
   WORK: '🏢',
   OTHER: '📍',
 };
+
+// ---------------------------------------------------------------------------
+// The detail typed on an order, and remembering it for next time
+// ---------------------------------------------------------------------------
+
+/** What the customer types on the order for one end of the trip. */
+export type AddressParts = {
+  street: string;
+  building: string;
+  floor: string;
+  apartment: string;
+  landmark: string;
+};
+
+export const emptyParts = (street = ''): AddressParts => ({ street, building: '', floor: '', apartment: '', landmark: '' });
+
+export function partsFromSaved(a: ClientAddress): AddressParts {
+  return {
+    street: a.address ?? '',
+    building: a.building ?? '',
+    floor: a.floor ?? '',
+    apartment: a.apartment ?? '',
+    landmark: a.landmark ?? '',
+  };
+}
+
+/** The line written on the order: "Bliss St، بناية Salam، طابق 3، شقة 5، قبال الصيدلية". */
+export function partsLine(p: AddressParts, lang: 'ar' | 'en'): string {
+  return addressLine({ address: p.street, building: p.building, floor: p.floor, apartment: p.apartment, landmark: p.landmark }, lang);
+}
+
+const metres = (aLat: number, aLng: number, bLat: number, bLng: number) => {
+  const r = 6371000;
+  const dLat = ((bLat - aLat) * Math.PI) / 180;
+  const dLng = ((bLng - aLng) * Math.PI) / 180;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos((aLat * Math.PI) / 180) * Math.cos((bLat * Math.PI) / 180) * Math.sin(dLng / 2) ** 2;
+  return 2 * r * Math.asin(Math.sqrt(x));
+};
+
+/** A saved place within ~40 m of this pin (the same building), if the customer has one. */
+export function nearestSaved(list: ClientAddress[], lat: number, lng: number, maxMetres = 40): ClientAddress | null {
+  let best: ClientAddress | null = null;
+  let bestD = maxMetres;
+  for (const a of list) {
+    const d = metres(lat, lng, Number(a.lat), Number(a.lng));
+    if (d <= bestD) {
+      best = a;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+/**
+ * After an order: keep this address in the customer's places so the next order
+ * is one tap. Same building as a saved place → refresh it; otherwise add it.
+ * Never blocks or fails the order.
+ */
+export async function rememberAddress(
+  clientId: string,
+  parts: AddressParts,
+  lat: number,
+  lng: number,
+  recipient?: { name?: string | null; phone?: string | null },
+): Promise<void> {
+  try {
+    if (!parts.street.trim()) return;
+    const list = await listAddresses(clientId);
+    const same = nearestSaved(list, lat, lng);
+    const detail = {
+      address: parts.street.trim(),
+      building: parts.building.trim() || null,
+      floor: parts.floor.trim() || null,
+      apartment: parts.apartment.trim() || null,
+      landmark: parts.landmark.trim() || null,
+      ...(recipient?.name ? { recipient_name: recipient.name.trim() } : {}),
+      ...(recipient?.phone ? { recipient_phone: recipient.phone.trim() } : {}),
+    };
+    if (same) {
+      await supabase.from('client_addresses').update(detail).eq('id', same.id).eq('client_id', clientId);
+      await markUsed(same.id);
+      return;
+    }
+    const title = [parts.street.trim().split('،')[0].split(',')[0], parts.building.trim()].filter(Boolean).join(' · ').slice(0, 40);
+    const { data } = await supabase
+      .from('client_addresses')
+      .insert({ client_id: clientId, title, kind: 'OTHER', lat, lng, ...detail })
+      .select('id')
+      .single();
+    if (data?.id) await markUsed(data.id);
+  } catch {
+    // remembering is a convenience; the order already went through
+  }
+}

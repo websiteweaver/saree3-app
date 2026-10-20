@@ -1,6 +1,6 @@
 import { Text, View } from 'react-native';
 import { useI18n } from '@/providers/LanguageProvider';
-import { formatGoods, formatKm, formatLbp, formatUsd } from '@/lib/format';
+import { formatGoods, formatKm, formatLbp } from '@/lib/format';
 import type { Currency } from '@/types/db';
 import { Row } from './ui';
 
@@ -30,7 +30,7 @@ export function PriceBreakdown(p: Props) {
   );
   const goods =
     p.itemCurrency === 'USD' && p.itemAmount > 0
-      ? `${formatGoods(p.itemAmount, 'USD', lang)} (${formatLbp(p.itemPriceLbp, lang)})`
+      ? formatGoods(p.itemAmount, 'USD', lang)
       : formatLbp(p.itemPriceLbp, lang);
 
   return (
@@ -49,10 +49,9 @@ export function PriceBreakdown(p: Props) {
       {p.tip ? line(t('client.rate.tip'), formatLbp(p.tip, lang)) : null}
       <View className="my-2 h-px bg-navy/10" />
       {line(t('client.total'), formatLbp(p.total, lang), true)}
-      <Row className="justify-between">
-        <Text className="text-xs text-gray-500">{p.distanceKm != null ? `${t('client.distance')}: ${formatKm(p.distanceKm, lang)}` : ''}</Text>
-        <Text className="text-xs text-gray-500">{formatUsd(p.total, p.usdRate)}</Text>
-      </Row>
+      {p.distanceKm != null ? (
+        <Text className="text-xs text-gray-500">{`${t('client.distance')}: ${formatKm(p.distanceKm, lang)}`}</Text>
+      ) : null}
     </View>
   );
 }

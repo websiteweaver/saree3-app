@@ -169,6 +169,7 @@ export interface Zone {
   center_lng: number;
   radius_km: number;
   flat_price_lbp: number | null;
+  flat_price_usd: number | null;
   is_active: boolean;
 }
 
@@ -176,6 +177,15 @@ export interface AppSettings {
   /** Talking to the assistant + spoken replies (OpenAI). Off until it's paid for. */
   assistant_voice?: boolean;
   beirut_flat_lbp: number;
+  // Fees are typed in dollars; the *_lbp versions are worked out from them (migration 024).
+  beirut_flat_usd?: number | null;
+  greater_beirut_flat_usd?: number | null;
+  outside_base_usd?: number | null;
+  per_km_near_usd?: number | null;
+  per_km_far_usd?: number | null;
+  urgent_surcharge_usd?: number | null;
+  store_order_surcharge_usd?: number | null;
+  round_to_usd?: number | null;
   greater_beirut_flat_lbp: number;
   outside_base_lbp: number;
   outside_free_km: number;

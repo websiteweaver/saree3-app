@@ -2,9 +2,9 @@
 // Runs from pg_cron on the 1st of each month, or manually: POST { "month": "2026-09-01", "merchant_id"?: "…" }.
 // Requires secrets: RESEND_API_KEY and STATEMENT_FROM_EMAIL (e.g. "SAREE3 <statements@your-domain>").
 import { isServiceCall } from '../_shared/keys.ts';
-import { adminClient, json } from '../_shared/expo-push.ts';
+import { adminClient, formatLbp, json } from '../_shared/expo-push.ts';
 
-const fmt = (n: number) => `${Math.round(n).toLocaleString('en-US')} LBP`;
+const fmt = (n: number) => formatLbp(n);
 
 Deno.serve(async (req) => {
   if (!isServiceCall(req)) return json({ error: 'unauthorized' }, 401);
