@@ -1054,6 +1054,14 @@ const fr: Dictionary = {
       delivered: 'Livrée',
     },
   },
+  places: {
+    title: 'Relevés des commerces (restaurants, boulangeries, boutiques, pressing)',
+    note: 'Le capitaine paie le commerce à la prise en charge et encaisse auprès du client les articles et la livraison : aucune dette entre SAREE3 et le commerce. Ce relevé sert au suivi.',
+    goods: 'Articles (payés au commerce par le capitaine)',
+    fees: 'Frais de livraison',
+    discounts: 'Remises SAREE3 (première livraison)',
+    digital: 'Payé en ligne à SAREE3',
+  },
   guest: {
     enter: 'Entrer en invité',
     title: 'Connectez-vous pour continuer',

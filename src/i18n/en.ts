@@ -1052,6 +1052,14 @@ const en = {
       delivered: 'Delivered',
     },
   },
+  places: {
+    title: 'Places statements (restaurants, bakeries, shops, laundry)',
+    note: 'The captain pays the place for the goods at pickup and collects them from the customer with the delivery fee, so nothing is owed between SAREE3 and the place. This statement is for tracking.',
+    goods: 'Goods (paid to the place by the captain)',
+    fees: 'Delivery fees',
+    discounts: 'SAREE3 discounts (first delivery)',
+    digital: 'Paid online to SAREE3',
+  },
   guest: {
     enter: 'Enter as guest',
     title: 'Sign in to continue',

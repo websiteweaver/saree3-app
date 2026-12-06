@@ -8,6 +8,8 @@ import { supabase } from '@/lib/supabase';
 import { useI18n } from '@/providers/LanguageProvider';
 import type { Merchant, MerchantStatement } from '@/types/db';
 
+type PlaceStatement = { restaurant_id: string; name: string; name_ar: string; orders: number; cancelled: number; goods_lbp: number; fees_lbp: number; discounts_lbp: number; digital_lbp: number };
+
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
 
 /** Shops/companies: approval, negotiated fee, and everyone's monthly statement in one table. */
@@ -16,12 +18,15 @@ export default function AdminMerchants() {
   const [merchants, setMerchants] = useState<Merchant[]>([]);
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [statements, setStatements] = useState<Record<string, MerchantStatement>>({});
+  const [places, setPlaces] = useState<PlaceStatement[]>([]);
 
   const load = useCallback(async () => {
-    const [{ data: m }, { data: s }] = await Promise.all([
+    const [{ data: m }, { data: s }, { data: pl }] = await Promise.all([
       supabase.from('merchants').select('*').order('created_at', { ascending: false }),
       supabase.rpc('admin_merchant_statements', { p_month: iso(month) }),
+      supabase.rpc('admin_place_statements', { p_month: iso(month) }),
     ]);
+    setPlaces((pl as PlaceStatement[]) ?? []);
     setMerchants((m as Merchant[]) ?? []);
     setStatements(Object.fromEntries(((s as MerchantStatement[]) ?? []).map((x) => [x.merchant_id, x])));
   }, [month]);
@@ -80,6 +85,26 @@ export default function AdminMerchants() {
         <Kpi label={t('merchant.collected')} value={formatLbp(totals.collected, lang)} tone="brand" />
       </Row>
       <ScrollView contentContainerClassName="gap-3 px-4 pb-8">
+        {/* Places (restaurants, bakeries, shops, laundry): real orders. The captain pays the place at pickup, so nothing is owed either way. */}
+        <View className="rounded-2xl bg-white p-4">
+          <Text className="text-lg font-black text-navy">🍽️ {t('places.title')}</Text>
+          <Text className="mb-2 text-xs text-gray-500">{t('places.note')}</Text>
+          {places.map((p) => (
+            <View key={p.restaurant_id} className="border-t border-gray-100 py-3">
+              <Row className="items-center justify-between">
+                <Text className="font-black text-navy">{lang === 'ar' ? p.name_ar : p.name}</Text>
+                <Text className="text-sm font-bold text-navy">{p.orders} {t('merchant.deliveries')}{p.cancelled ? ` · ${p.cancelled} ✕` : ''}</Text>
+              </Row>
+              <Row className="mt-1 flex-wrap gap-x-4 gap-y-1">
+                <Text className="text-sm text-navy">{t('places.goods')}: <Text className="font-black">{formatLbp(p.goods_lbp, lang)}</Text></Text>
+                <Text className="text-sm text-navy">{t('places.fees')}: <Text className="font-black">{formatLbp(p.fees_lbp, lang)}</Text></Text>
+                {Number(p.discounts_lbp) > 0 ? <Text className="text-sm text-navy">{t('places.discounts')}: <Text className="font-black">{formatLbp(p.discounts_lbp, lang)}</Text></Text> : null}
+                {Number(p.digital_lbp) > 0 ? <Text className="text-sm text-navy">{t('places.digital')}: <Text className="font-black">{formatLbp(p.digital_lbp, lang)}</Text></Text> : null}
+              </Row>
+            </View>
+          ))}
+        </View>
+
         {merchants.map((m) => {
           const s = statements[m.id];
           const bal = Number(s?.balance_lbp ?? 0);
