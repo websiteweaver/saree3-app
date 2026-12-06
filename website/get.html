@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAREE3 · سريع — Download</title>
+<meta name="description" content="Get the SAREE3 delivery app · حمّل تطبيق سريع">
+<style>
+  :root { --bg:#0a0a0a; --card:#161616; --brand:#F86205; --text:#ffffff; --muted:#b8b8b8; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:16px;
+         background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif; }
+  .card { width:100%; max-width:400px; background:var(--card); border-radius:28px; padding:32px 24px; text-align:center; }
+  img { width:100%; max-width:260px; height:auto; }
+  p { margin:14px 0 24px; color:var(--muted); line-height:1.5; }
+  a.btn { display:block; margin:10px 0; padding:16px; border-radius:18px; font-weight:800; font-size:17px;
+          text-decoration:none; background:var(--brand); color:#111; }
+  a.wa { background:#25D366; color:#0b2e17; }
+  a.alt { background:transparent; color:var(--text); border:2px solid #333; }
+  .note { font-size:13px; color:var(--muted); margin:4px 0 12px; line-height:1.5; }
+</style>
+</head>
+<body>
+<main class="card">
+  <img src="/logo.png" alt="SAREE3 سريع" onerror="this.style.display='none'">
+  <p>توصيل في بيروت وضواحيها، مطاعم وأفران ومحلات بكبسة زر<br>Delivery across Beirut: restaurants, bakeries and shops</p>
+  <div class="note" id="soon" style="display:none">التطبيق نازل قريباً عالمتاجر 🚀 هلّق فيك تطلب عالواتساب أو من المتصفح.<br>The app is coming soon to the stores. Order on WhatsApp or in your browser for now.</div>
+  <a class="btn" id="android" href="#" style="display:none">Google Play · أندرويد</a>
+  <a class="btn" id="ios" href="#" style="display:none">App Store · آيفون</a>
+  <a class="btn wa" href="https://wa.me/96176358880">اطلب عالواتساب · <bdi dir="ltr">76 358 880</bdi></a>
+  <a class="btn alt" href="https://app.saree3-app.com">افتح على الويب · Open on the web</a>
+</main>
+<script>
+  // One QR code for everyone (it's printed on the captains' hoodies): phones go straight to
+  // their store once the app is there. Paste each store link below when the app goes public;
+  // until then the page offers WhatsApp and the web app. The QR code never changes.
+  var PLAY_URL = 'https://play.google.com/store/apps/details?id=lb.saree3.app';
+  var IOS_URL = 'https://apps.apple.com/app/id6827971924';
+  var ua = navigator.userAgent || '';
+  var isAndroid = /android/i.test(ua);
+  var isIOS = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  function show(id, url) { var b = document.getElementById(id); b.href = url; b.style.display = 'block'; }
+  if (PLAY_URL) show('android', PLAY_URL);
+  if (IOS_URL) show('ios', IOS_URL);
+  if (isAndroid && PLAY_URL) location.replace(PLAY_URL);
+  else if (isIOS && IOS_URL) location.replace(IOS_URL);
+  else if (!PLAY_URL || !IOS_URL) {
+    var soon = document.getElementById('soon');
+    if (PLAY_URL && !IOS_URL) soon.innerHTML = 'نسخة الآيفون نازلة قريباً 🚀 هلّق فيك تطلب عالواتساب أو من المتصفح.<br>The iPhone app is coming soon. Order on WhatsApp or in your browser for now.';
+    soon.style.display = 'block';
+  }
+</script>
+</body>
+</html>
