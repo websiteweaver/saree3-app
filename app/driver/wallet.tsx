@@ -59,7 +59,7 @@ export default function Wallet() {
             <View className="rounded-3xl bg-navy p-5">
               <Text className="text-sm text-white/70">{balance >= 0 ? t('driver.wallet.owesYou') : t('driver.wallet.youOwe')}</Text>
               <Text className={`text-4xl font-black ${balance >= 0 ? 'text-white' : 'text-brand'}`}>{formatLbp(Math.abs(balance), lang)}</Text>
-              <View className="mt-4 h-2 overflow-hidden rounded-full bg-white/20">
+              <View className="mt-4 h-2 overflow-hidden rounded-full bg-glass/20">
                 <View style={{ width: `${usedPct * 100}%` }} className={`h-2 ${usedPct > 0.8 ? 'bg-danger' : 'bg-brand'}`} />
               </View>
               <Row className="mt-2 justify-between">

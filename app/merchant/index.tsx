@@ -1,8 +1,10 @@
 import { router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from 'react-native';
+import { KeyboardAvoidingView, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { PinPicker, type PinValue } from '@/components/PinPicker';
+import type { AreaOption } from '@/components/AddressDetails';
+import { AreaPicker, areaLabel } from '@/components/AreaPicker';
+import { LaundryOrders } from '@/components/LaundryOrders';
 import { SupportFab } from '@/components/SupportFab';
 import { Button, Card, Chip, Field, Row, StatusPill } from '@/components/ui';
 import { formatGoods, formatLbp, formatTime } from '@/lib/format';
@@ -17,8 +19,10 @@ export default function MerchantHome() {
   const { session, merchant } = useAuth();
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
-  const [address, setAddress] = useState('');
-  const [pin, setPin] = useState<PinValue | null>(null);
+  // The customer's area comes from a list (no street typed); the place and details go in the notes.
+  const [area, setArea] = useState<AreaOption | null>(null);
+  // Building and floor, only when the customer is in a building.
+  const [details, setDetails] = useState('');
   const [invoice, setInvoice] = useState('');
   const [currency, setCurrency] = useState<Currency>('USD');
   const [notes, setNotes] = useState('');
@@ -29,20 +33,18 @@ export default function MerchantHome() {
   const uid = session?.user.id;
 
   const invoiceAmount = invoice.trim() === '' ? NaN : Number(invoice.replace(/[^\d.]/g, ''));
-  const valid =
-    !!merchant?.is_approved && customerName.trim() && customerPhone.replace(/\D/g, '').length >= 7 && address.trim() && pin && Number.isFinite(invoiceAmount);
 
   // Delivery fee preview (negotiated fee if SAREE3 set one for this shop).
   useEffect(() => {
-    if (!merchant?.lat || !pin) return;
+    if (!merchant?.lat || !area) { setQuote(null); return; }
     const h = setTimeout(async () => {
       const { data } = await supabase
         .rpc('quote_order', {
           p_service_type: 'PICKUP_DROPOFF',
           p_pickup_lat: Number(merchant.lat),
           p_pickup_lng: Number(merchant.lng),
-          p_dropoff_lat: pin.latitude,
-          p_dropoff_lng: pin.longitude,
+          p_dropoff_lat: Number(area.center_lat),
+          p_dropoff_lng: Number(area.center_lng),
           p_item_amount: 0,
           p_item_currency: 'LBP',
         })
@@ -50,7 +52,7 @@ export default function MerchantHome() {
       setQuote((data as Quote) ?? null);
     }, 400);
     return () => clearTimeout(h);
-  }, [merchant?.lat, merchant?.lng, pin?.latitude, pin?.longitude]);
+  }, [merchant?.lat, merchant?.lng, area?.id]);
 
   const loadOrders = useCallback(async () => {
     if (!uid) return;
@@ -78,7 +80,16 @@ export default function MerchantHome() {
   }, [uid, loadOrders]);
 
   const request = async () => {
-    if (!merchant || !pin || !uid) return;
+    if (!merchant || !uid) return;
+    // Say what's missing instead of a grey button nobody can explain.
+    const missing = !merchant.is_approved ? t('merchant.pending')
+      : !customerName.trim() ? t('merchant.customerName')
+      : customerPhone.replace(/\D/g, '').length < 7 ? t('merchant.customerPhone')
+      : !area ? t('addresses.pickArea')
+      : !Number.isFinite(invoiceAmount) ? `${t('merchant.invoice')} — ${t('merchant.invoiceHint')}`
+      : null;
+    if (missing) return setError(!merchant.is_approved ? missing : !area && missing === t('addresses.pickArea') ? t('kitchen.deliver.addressWeak') : t('merchant.fillIn', { field: missing }));
+    const to = { latitude: Number(area!.center_lat), longitude: Number(area!.center_lng) };
     setLoading(true);
     setError(null);
     const { error: err } = await supabase.from('orders').insert({
@@ -87,9 +98,9 @@ export default function MerchantHome() {
       pickup_address: merchant.address,
       pickup_lat: Number(merchant.lat),
       pickup_lng: Number(merchant.lng),
-      dropoff_address: address.trim(),
-      dropoff_lat: pin.latitude,
-      dropoff_lng: pin.longitude,
+      dropoff_address: [details.trim(), areaLabel(area!, lang)].filter(Boolean).join('، '),
+      dropoff_lat: to.latitude,
+      dropoff_lng: to.longitude,
       recipient_name: customerName.trim(),
       recipient_phone: customerPhone.trim(),
       item_price_amount: invoiceAmount,
@@ -101,14 +112,15 @@ export default function MerchantHome() {
     if (err) return setError(t(`errors.${rpcErrorKey(err.message)}`));
     setCustomerName('');
     setCustomerPhone('');
-    setAddress('');
+    setArea(null);
+    setDetails('');
     setInvoice('');
     setNotes('');
   };
 
   return (
     <SafeAreaView className="flex-1 bg-cream">
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} className="flex-1">
+      <KeyboardAvoidingView behavior="padding" className="flex-1">
         <ScrollView contentContainerClassName="p-4 gap-4 pb-28" keyboardShouldPersistTaps="handled">
           <View>
             <Text className="text-2xl font-black text-navy">{merchant?.business_name}</Text>
@@ -124,17 +136,10 @@ export default function MerchantHome() {
           <Card>
             <Text className="mb-3 text-lg font-black text-navy">{t('merchant.requestTitle')}</Text>
             <Field label={`${t('merchant.customerName')} *`} value={customerName} onChangeText={setCustomerName} />
-            <Field label={`${t('merchant.customerPhone')} *`} value={customerPhone} onChangeText={setCustomerPhone} keyboardType="phone-pad" placeholder="70 123 456" />
+            <Field label={`${t('merchant.customerPhone')} *`} value={customerPhone} onChangeText={setCustomerPhone} keyboardType="phone-pad" placeholder={"\u200E70 123 456"} />
             <Text className="mb-2 text-xs text-gray-500">📲 {t('wa.recipientNotice')}</Text>
-            <Field label={`${t('merchant.deliverTo')} *`} value={address} onChangeText={setAddress} multiline />
-            <PinPicker
-              hint={t('merchant.pinCustomer')}
-              start={merchant?.lat ? { latitude: Number(merchant.lat), longitude: Number(merchant.lng) } : null}
-              onChange={(v) => {
-                setPin(v);
-                if (!address.trim() && v.address) setAddress(v.address);
-              }}
-            />
+            <AreaPicker value={area} onChange={(z) => { setArea(z); setError(null); }} />
+            <Field label={t('kitchen.deliver.buildingFloor')} value={details} onChangeText={setDetails} />
             <Text className="mb-1.5 text-sm font-semibold text-navy-soft">{t('merchant.invoice')} *</Text>
             <Row className="mb-1 gap-2">
               <View className="flex-1">
@@ -153,8 +158,10 @@ export default function MerchantHome() {
               </View>
             ) : null}
             {error ? <Text className="mb-2 text-center font-semibold text-danger">{error}</Text> : null}
-            <Button title={`🏍️ ${t('merchant.requestNow')}`} onPress={request} loading={loading} disabled={!valid} />
+            <Button title={`🏍️ ${t('merchant.requestNow')}`} onPress={request} loading={loading} />
           </Card>
+
+          <LaundryOrders />
 
           <Text className="text-lg font-black text-navy">{t('merchant.live')}</Text>
           {orders.length === 0 ? <Text className="text-gray-500">{t('merchant.none')}</Text> : null}

@@ -1,20 +1,17 @@
 import * as Location from 'expo-location';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { BEIRUT_CENTER, type LatLng } from '@/lib/geo';
+import { BEIRUT_CENTER, inLebanon, type LatLng } from '@/lib/geo';
+import { isMachineAddress, reverseGeocode } from '@/lib/geocode';
 import { useI18n } from '@/providers/LanguageProvider';
 import { AppMap } from './AppMap';
 
 export type PinValue = LatLng & { address: string };
 
 async function describe(p: LatLng): Promise<string> {
-  try {
-    const [r] = await Location.reverseGeocodeAsync(p);
-    if (!r) return '';
-    return [r.name, r.street, r.district ?? r.subregion, r.city].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join('، ');
-  } catch {
-    return '';
-  }
+  // Street, area, city — never a Google plus code like "VFQW+C5X" (see lib/geocode).
+  const line = await reverseGeocode(p).catch(() => '');
+  return isMachineAddress(line) ? '' : line;
 }
 
 /** Compact map with a fixed centre pin. Reports the centre + a suggested address. */
@@ -29,7 +26,8 @@ export function PinPicker({ hint, onChange, height = 220, start }: { hint: strin
       const perm = await Location.requestForegroundPermissionsAsync();
       if (!perm.granted) return;
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      setCenterOn({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
+      const me = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
+      if (inLebanon(me)) setCenterOn(me); // abroad: stay on Beirut
     })();
   }, []);
 

@@ -3,14 +3,20 @@ import { useState } from 'react';
 import { Alert, Linking, Platform, ScrollView, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { openWhatsApp } from '@/lib/deeplinks';
+import { prettyPhone } from '@/lib/phone';
+import { useMyRestaurants } from '@/lib/restaurantApp';
 import { supabase } from '@/lib/supabase';
+import { useAppearance } from '@/providers/AppearanceProvider';
 import { useAuth } from '@/providers/AuthProvider';
 import { useI18n } from '@/providers/LanguageProvider';
+import type { Language } from '@/types/db';
 import { Button, Card, Chip, Row, Wordmark } from './ui';
 
 export function SettingsScreen() {
   const { t, lang, setLanguage } = useI18n();
-  const { profile, settings, signOut, refresh } = useAuth();
+  const { session, profile, settings, signOut, refresh } = useAuth();
+  const { places } = useMyRestaurants(session?.user.id);
+  const { pref, setPref, colors } = useAppearance();
   const [offers, setOffers] = useState(!!profile?.whatsapp_offers);
   const [deleting, setDeleting] = useState(false);
   const privacyUrl = process.env.EXPO_PUBLIC_PRIVACY_URL?.trim() || 'https://saree3-app.com/privacy.html';
@@ -43,6 +49,13 @@ export function SettingsScreen() {
       { text: t('common.deleteConfirm'), style: 'destructive', onPress: deleteAccount },
     ]);
   };
+  // Pushes and WhatsApp messages follow the language saved on the account.
+  const changeLanguage = (l: Language) => {
+    setLanguage(l);
+    // Pushes and WhatsApp messages come in Arabic or English; French accounts get English.
+    if (profile) supabase.from('profiles').update({ language: l === 'ar' ? 'ar' : 'en' }).eq('id', profile.id).then(() => {}, () => {});
+  };
+
   return (
     <SafeAreaView className="flex-1 bg-cream">
       <ScrollView contentContainerClassName="p-5 gap-4">
@@ -51,13 +64,22 @@ export function SettingsScreen() {
         </View>
         <Card>
           <Text className="text-lg font-bold text-navy">{profile?.full_name}</Text>
-          <Text className="text-gray-500">{profile?.phone_number}</Text>
+          <Text className="text-gray-500">{prettyPhone(profile?.phone_number)}</Text>
         </Card>
         <Card>
           <Text className="mb-3 font-bold text-navy">{t('common.language')}</Text>
           <Row className="gap-2">
-            <Chip label="العربية" active={lang === 'ar'} onPress={() => setLanguage('ar')} />
-            <Chip label="English" active={lang === 'en'} onPress={() => setLanguage('en')} />
+            <Chip label="العربية" active={lang === 'ar'} onPress={() => changeLanguage('ar')} />
+            <Chip label="English" active={lang === 'en'} onPress={() => changeLanguage('en')} />
+            <Chip label="Français" active={lang === 'fr'} onPress={() => changeLanguage('fr')} />
+          </Row>
+        </Card>
+        <Card>
+          <Text className="mb-3 font-bold text-navy">{t('common.appearance')}</Text>
+          <Row className="flex-wrap gap-2">
+            <Chip label={`📱 ${t('common.themeSystem')}`} active={pref === 'system'} onPress={() => setPref('system')} />
+            <Chip label={`☀️ ${t('common.themeLight')}`} active={pref === 'light'} onPress={() => setPref('light')} />
+            <Chip label={`🌙 ${t('common.themeDark')}`} active={pref === 'dark'} onPress={() => setPref('dark')} />
           </Row>
         </Card>
         {profile && profile.role !== 'driver' ? (
@@ -69,7 +91,7 @@ export function SettingsScreen() {
               </View>
               <Switch
                 value={offers}
-                trackColor={{ true: '#F86205', false: '#D6D6D6' }}
+                trackColor={{ true: '#F86205', false: colors.track }}
                 onValueChange={async (v) => {
                   setOffers(v);
                   const { error } = await supabase.from('profiles').update({ whatsapp_offers: v }).eq('id', profile.id);
@@ -79,6 +101,16 @@ export function SettingsScreen() {
               />
             </Row>
           </Card>
+        ) : null}
+        {places.length ? (
+          <Row className="gap-2">
+            <View className="flex-1">
+              <Button title={`🍳 ${t('kitchen.open_dashboard')}`} variant="navy" onPress={() => router.replace('/restaurant')} />
+            </View>
+            <View className="flex-1">
+              <Button title={`🛒 ${t('kitchen.orderAsCustomer')}`} variant="outline" onPress={() => router.replace('/client')} />
+            </View>
+          </Row>
         ) : null}
         {profile?.role === 'client' ? (
           <Button

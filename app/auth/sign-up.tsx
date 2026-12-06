@@ -1,13 +1,18 @@
 import { router } from 'expo-router';
-import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Switch, Text, View } from 'react-native';
+import { useState, useRef } from 'react';
+import { KeyboardAvoidingView, Pressable, ScrollView, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { PinPicker, type PinValue } from '@/components/PinPicker';
+import { AreaPicker, areaLabel } from '@/components/AreaPicker';
+import type { AreaOption } from '@/components/AddressDetails';
+import type { PinValue } from '@/components/PinPicker';
 import { Button, Chip, Field, Row } from '@/components/ui';
-import { toLebanesePhone } from '@/lib/format';
+import { PhoneField } from '@/components/PhoneField';
+import { phoneLooksValid, toE164 } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
 import { pickDocument, uploadMedia } from '@/lib/uploads';
 import { useI18n } from '@/providers/LanguageProvider';
+import { cleanEmail } from '@/lib/email';
+import { isMachineAddress } from '@/lib/geocode';
 
 type AccountType = 'client' | 'driver' | 'company';
 type Step = 'type' | 'form' | 'verify' | 'docs';
@@ -38,17 +43,21 @@ export default function SignUp() {
   const [vehicle, setVehicle] = useState<'motorcycle' | 'car'>('motorcycle');
   const [plate, setPlate] = useState('');
   const [address, setAddress] = useState('');
+  // The address the pin filled in by itself: moving the pin replaces it, a typed one is kept.
+  const autoAddress = useRef('');
   const [pin, setPin] = useState<PinValue | null>(null);
+  const [shopArea, setShopArea] = useState<AreaOption | null>(null);
+  const [placeKind, setPlaceKind] = useState<'restaurant' | 'bakery' | 'butcher' | 'shop' | 'laundry'>('restaurant');
   const [code, setCode] = useState('');
   const [offers, setOffers] = useState(false);
   const [uploaded, setUploaded] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const addr = email.trim().toLowerCase();
-  const phoneOk = phone.replace(/\D/g, '').length >= 7;
+  const addr = cleanEmail(email);
+  const phoneOk = phoneLooksValid(phone);
   const valid =
-    addr.includes('@') &&
+    /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(addr) &&
     phoneOk &&
     password.length >= 8 &&
     (type === 'company' ? businessName.trim() && contactName.trim() && address.trim() && pin : fullName.trim());
@@ -71,12 +80,13 @@ export default function SignUp() {
       options: {
         data: {
           account_type: type,
-          language: lang,
+          language: lang === 'ar' ? 'ar' : 'en',
           full_name: type === 'company' ? contactName.trim() : fullName.trim(),
-          phone_number: toLebanesePhone(phone),
+          phone_number: toE164(phone),
           vehicle_type: type === 'driver' ? vehicle : undefined,
           plate_number: type === 'driver' ? plate.trim() : undefined,
           business_name: type === 'company' ? businessName.trim() : undefined,
+          place_kind: type === 'company' ? placeKind : undefined,
           contact_name: type === 'company' ? contactName.trim() : undefined,
           address: type === 'company' ? address.trim() : undefined,
           lat: type === 'company' && pin ? String(pin.latitude.toFixed(6)) : undefined,
@@ -117,7 +127,7 @@ export default function SignUp() {
 
   return (
     <SafeAreaView className="flex-1 bg-cream">
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} className="flex-1">
+      <KeyboardAvoidingView behavior="padding" className="flex-1">
         <ScrollView contentContainerClassName="p-6 gap-3 pb-12" keyboardShouldPersistTaps="handled">
           <Row className="justify-between">
             <Pressable onPress={() => (step === 'form' ? setStep('type') : router.back())} className="py-2">
@@ -155,17 +165,23 @@ export default function SignUp() {
               <Text className="mb-2 text-2xl font-black text-navy">{t(TYPES.find((x) => x.id === type)!.title)}</Text>
               {type === 'company' ? (
                 <>
+                  <Text className="font-semibold text-navy-soft">{t('auth.placeKind')} *</Text>
+                  <Row className="mb-2 flex-wrap gap-2">
+                    {(['restaurant', 'bakery', 'butcher', 'shop', 'laundry'] as const).map((k) => (
+                      <Chip key={k} label={t(`auth.kind.${k}`)} active={placeKind === k} onPress={() => setPlaceKind(k)} />
+                    ))}
+                  </Row>
                   <Field label={`${t('auth.businessName')} *`} value={businessName} onChangeText={setBusinessName} />
                   <Field label={`${t('auth.contactName')} *`} value={contactName} onChangeText={setContactName} />
-                  <Field label={`${t('auth.officialEmail')} *`} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />
+                  <Field label={`${t('auth.officialEmail')} *`} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} />
                 </>
               ) : (
                 <>
                   <Field label={`${t('auth.nameLabel')} *`} value={fullName} onChangeText={setFullName} />
-                  <Field label={`${t('auth.email')} *`} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />
+                  <Field label={`${t('auth.email')} *`} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} />
                 </>
               )}
-              <Field label={`${t('auth.phoneLabel')} (+961) *`} value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder={t('auth.phonePlaceholder')} />
+              <PhoneField label={`${t('auth.phoneLabel')} *`} value={phone} onChange={setPhone} />
 
               {type === 'driver' ? (
                 <>
@@ -181,11 +197,17 @@ export default function SignUp() {
               {type === 'company' ? (
                 <>
                   <Field label={`${t('auth.address')} *`} value={address} onChangeText={setAddress} multiline />
-                  <PinPicker
-                    hint={t('auth.pinShop')}
-                    onChange={(v) => {
-                      setPin(v);
-                      if (!address.trim() && v.address) setAddress(v.address);
+                  {/* The shop's place: pick its area from the list or tap "My location". No map, no moving a pin. */}
+                  <AreaPicker
+                    value={shopArea}
+                    onChange={(z, p) => {
+                      setShopArea(z);
+                      const addr = areaLabel(z, lang);
+                      setPin({ latitude: p?.latitude ?? Number(z.center_lat), longitude: p?.longitude ?? Number(z.center_lng), address: addr });
+                      if (!address.trim() || address === autoAddress.current || isMachineAddress(address)) {
+                        autoAddress.current = addr;
+                        setAddress(addr);
+                      }
                     }}
                   />
                 </>
@@ -231,6 +253,9 @@ export default function SignUp() {
             </>
           ) : null}
 
+          {step === 'form' && email.trim() && !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(addr) ? <Text className="text-center font-semibold text-danger">{t('auth.emailInvalid')}</Text> : null}
+          {step === 'form' && phone.trim() && !phoneOk ? <Text className="text-center font-semibold text-danger">{t('auth.phoneInvalid')}</Text> : null}
+          {step === 'form' && password.length > 0 && password.length < 8 ? <Text className="text-center font-semibold text-danger">{t('auth.passwordShort')}</Text> : null}
           {error ? <Text className="text-center font-semibold text-danger">{error}</Text> : null}
         </ScrollView>
       </KeyboardAvoidingView>

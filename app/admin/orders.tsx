@@ -59,7 +59,7 @@ export default function AdminOrders() {
   return (
     <View className="flex-1">
       <PageHeader title={t('admin.nav.orders')} />
-      <ScrollView horizontal className="max-h-16 grow-0" contentContainerClassName="gap-2 p-3">
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} className="grow-0" style={{ flexShrink: 0 }} contentContainerClassName="items-center gap-2 p-3">
         {filters.map((f) => (
           <Chip key={f} active={filter === f} onPress={() => setFilter(f)}
             label={f === 'PAYMENTS' ? t('admin.verifyPayment') : f === 'ALL' ? '∗' : t(`status.${f}`)} />
@@ -116,8 +116,8 @@ export default function AdminOrders() {
               ) : null}
               {['PENDING', 'ASSIGNED', 'PICKED_UP'].includes(o.status) ? (
                 <Button title={t('admin.overrideFee')} variant="outline" className="h-10"
-                  onPress={() => {
-                    const fee = askNumber(t('admin.overrideFee'), String(o.delivery_fee_lbp ?? ''));
+                  onPress={async () => {
+                    const fee = await askNumber(t('admin.overrideFee'), String(o.delivery_fee_lbp ?? ''));
                     if (fee != null) act(() => supabase.rpc('admin_override_fee', { p_order_id: o.id, p_fee_lbp: fee }));
                   }} />
               ) : null}

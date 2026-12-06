@@ -40,7 +40,7 @@ export default function AdminMerchants() {
     fees: all.reduce((a, s) => a + Number(s.delivery_fees_lbp), 0),
     collected: all.reduce((a, s) => a + Number(s.cash_collected_lbp), 0),
   };
-  const label = month.toLocaleDateString(lang === 'ar' ? 'ar-LB' : 'en-LB', { month: 'long', year: 'numeric' });
+  const label = month.toLocaleDateString(lang === 'ar' ? 'ar-LB' : lang === 'fr' ? 'fr-LB' : 'en-LB', { month: 'long', year: 'numeric' });
 
   const exportCsv = async () => {
     const rows = [['business', 'email', 'deliveries', 'delivery_fees_lbp', 'cash_collected_lbp', 'balance_lbp'].join(',')];
@@ -109,8 +109,8 @@ export default function AdminMerchants() {
                   title={m.delivery_fee_override_lbp ? `Fee: ${formatLbp(m.delivery_fee_override_lbp, lang)}` : 'Set fixed fee'}
                   variant="outline"
                   className="h-10"
-                  onPress={() => {
-                    const fee = askNumber('Fixed delivery fee for this shop (LBP). 0 = use normal zone pricing', String(m.delivery_fee_override_lbp ?? 0));
+                  onPress={async () => {
+                    const fee = await askNumber('Fixed delivery fee for this shop (LBP). 0 = use normal zone pricing', String(m.delivery_fee_override_lbp ?? 0));
                     if (fee != null) act(() => supabase.rpc('admin_set_merchant', { p_merchant_id: m.id, p_approved: null, p_fee_override_lbp: fee }));
                   }}
                 />

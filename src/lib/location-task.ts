@@ -50,7 +50,9 @@ const OPTIONS: Record<Mode, Location.LocationTaskOptions> = {
   idle: {
     accuracy: Location.Accuracy.Balanced,
     timeInterval: 10000,
-    distanceInterval: 30,
+    // 0, not a distance: a captain parked at a hotspot must keep reporting in,
+    // or dispatch stops seeing them after 3 minutes.
+    distanceInterval: 0,
     deferredUpdatesInterval: 10000,
   },
   active: {
@@ -64,14 +66,26 @@ export async function requestDriverLocationPermissions(): Promise<'granted' | 'f
   const fg = await Location.requestForegroundPermissionsAsync();
   if (!fg.granted) return 'denied';
   if (Platform.OS === 'web') return 'granted';
+  // iPhone: "while using the app" only (no background location mode, App Review 2.5.4).
+  if (Platform.OS === 'ios') return 'foreground-only';
   const bg = await Location.requestBackgroundPermissionsAsync();
   return bg.granted ? 'granted' : 'foreground-only';
 }
 
 let foregroundSub: Location.LocationSubscription | null = null;
 
-export async function startDriverTracking(mode: Mode = 'idle') {
-  if (Platform.OS === 'web') return;
+/** Returns 'foreground-only' when location stops with the screen locked (the caller warns). */
+export async function startDriverTracking(mode: Mode = 'idle'): Promise<'granted' | 'foreground-only' | 'web'> {
+  if (Platform.OS === 'web') {
+    // Website: the browser's location, while the tab stays open.
+    const fg = await Location.requestForegroundPermissionsAsync();
+    if (!fg.granted) throw new Error('locationDenied');
+    lastSentAt = 0;
+    await pushLocation(await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }));
+    foregroundSub?.remove();
+    foregroundSub = await Location.watchPositionAsync(OPTIONS[mode], pushLocation);
+    return 'web';
+  }
   const perm = await requestDriverLocationPermissions();
   if (perm === 'denied') throw new Error('locationDenied');
 
@@ -101,12 +115,13 @@ export async function startDriverTracking(mode: Mode = 'idle') {
     foregroundSub?.remove();
     foregroundSub = await Location.watchPositionAsync(OPTIONS[mode], pushLocation);
   }
+  return perm;
 }
 
 export async function stopDriverTracking() {
-  if (Platform.OS === 'web') return;
   foregroundSub?.remove();
   foregroundSub = null;
+  if (Platform.OS === 'web') return;
   if (await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK)) {
     await Location.stopLocationUpdatesAsync(LOCATION_TASK);
   }

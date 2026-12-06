@@ -2,7 +2,7 @@
 // Regenerate with `supabase gen types typescript` once the project is live.
 
 export type Role = 'client' | 'driver' | 'company' | 'admin';
-export type Language = 'ar' | 'en';
+export type Language = 'ar' | 'en' | 'fr';
 export type ServiceType = 'PICKUP_DROPOFF' | 'STORE_ORDER' | 'URGENT';
 export type Currency = 'LBP' | 'USD';
 export type PaymentMethod = 'CASH' | 'WHISH' | 'OMT';
@@ -87,6 +87,9 @@ export interface Order {
   pickup_zone_id: string | null;
   dropoff_zone_id: string | null;
   package_notes: string | null;
+  /** Photo of the entrance / voice note from the customer, in the address-hints bucket (migration 091). */
+  dropoff_hint_photo?: string | null;
+  dropoff_hint_voice?: string | null;
   store_name: string | null;
   recipient_name: string | null;
   recipient_phone: string | null;
@@ -94,10 +97,15 @@ export interface Order {
   item_price_amount: number;
   item_currency: Currency;
   item_price_lbp: number;
+  /** "Buy for me" with an unknown price: item_price_lbp starts as the customer's MAXIMUM budget until the captain enters the real price. */
+  is_budget?: boolean;
+  budget_lbp?: number | null;
   delivery_fee_lbp: number | null;
   discount_lbp: number;
-  discount_reason: 'PROMO' | 'SECOND_ORDER_FREE' | null;
+  discount_reason: 'PROMO' | 'FIRST_ORDER_FREE' | 'SECOND_ORDER_FREE' | 'POINTS' | null;
   promo_code: string | null;
+  /** First-order offer from the restaurant: already taken off item_price_lbp. */
+  food_discount_lbp?: number;
   tip_lbp: number;
   total_lbp: number;
   commission_lbp: number | null;
@@ -128,7 +136,52 @@ export interface Order {
   cancel_note: string | null;
   cancelled_by: string | null;
   repeat_of: string | null;
+  /** Ordered from a listed restaurant's menu: the cart, so "order again" can rebuild it. */
+  restaurant_id?: string | null;
+  cart_items?: { id: string; qty: number; name: string; price_lbp: number }[] | null;
+  /** What the captain does when something is sold out. */
+  if_unavailable?: 'CALL' | 'REPLACE' | 'REMOVE' | null;
+  /** Restaurant app: WAITING for the kitchen → ACCEPTED (with prep_minutes) → READY, or REJECTED. Null = no app. */
+  restaurant_status?: 'WAITING' | 'ACCEPTED' | 'READY' | 'REJECTED' | null;
+  prep_minutes?: number | null;
+  restaurant_answered_at?: string | null;
+  restaurant_ready_at?: string | null;
+  use_points?: boolean;
+  points_used?: number;
+  points_earned?: number;
   created_at: string;
+}
+
+export interface Favorite {
+  id: number;
+  client_id: string;
+  restaurant_id: string | null;
+  menu_item_id: string | null;
+  created_at: string;
+}
+
+export interface PointsEntry {
+  id: number;
+  client_id: string;
+  order_id: string | null;
+  points: number;
+  reason: 'EARN' | 'REDEEM' | 'REFUND' | 'ADJUST';
+  note: string | null;
+  created_at: string;
+}
+
+export interface OrderSubstitution {
+  id: number;
+  order_id: string;
+  driver_id: string;
+  missing: string;
+  missing_price_lbp: number;
+  replacement: string | null;
+  replacement_price_lbp: number;
+  status: 'PENDING' | 'ACCEPTED' | 'DECLINED';
+  auto: boolean;
+  created_at: string;
+  answered_at: string | null;
 }
 
 export interface OrderOffer {
@@ -174,6 +227,10 @@ export interface Zone {
 }
 
 export interface AppSettings {
+  /** Points: earned per $1 of delivery paid; points_per_usd_off of them = $1 off delivery. */
+  points_enabled?: boolean;
+  points_per_usd?: number;
+  points_per_usd_off?: number;
   /** Talking to the assistant + spoken replies (OpenAI). Off until it's paid for. */
   assistant_voice?: boolean;
   beirut_flat_lbp: number;
@@ -199,7 +256,13 @@ export interface AppSettings {
   round_to_lbp: number;
   usd_rate_lbp: number;
   second_order_free: boolean;
+  first_order_free?: boolean;
+  announce_new_stores?: boolean;
+  announce_offers?: boolean;
   driver_share_pct: number;
+  /** Pay captains by the hour (hours on each delivery x driver_hourly_usd) instead of a share of the fee. */
+  driver_pay_hourly?: boolean;
+  driver_hourly_usd?: number | null;
   default_credit_limit_lbp: number;
   offer_timeout_seconds: number;
   auto_block_min_rating: number;
@@ -300,6 +363,10 @@ export interface WaMessage {
     fare_lbp?: number;
     awaiting_location?: boolean;
     error?: string;
+    /** Received photo / voice note: WhatsApp media id (kept ~30 days) */
+    media_id?: string;
+    voice_error?: string;
+    media_error?: string;
   } | null;
   created_at: string;
 }
@@ -379,12 +446,14 @@ export interface AdminAudit {
   created_at: string;
 }
 
-export type PlaceKind = 'restaurant' | 'pharmacy' | 'shop';
+export type PlaceKind = 'restaurant' | 'bakery' | 'shop';
 
 export interface Restaurant {
   id: string;
   slug: string;
   kind: PlaceKind;
+  /** 'laundry': the captain takes the clothes from the customer to the shop, and back when ready. */
+  flow?: 'delivery' | 'laundry' | null;
   name: string;
   name_ar: string;
   tagline: string | null;
@@ -395,6 +464,13 @@ export interface Restaurant {
   lng: number | null;
   is_active: boolean;
   sort: number;
+  /** % off the food on a customer's first order from this place (0 = none). */
+  first_order_off_pct?: number;
+  /** Switched off by the restaurant in its app: customers can't order. */
+  is_open?: boolean;
+  /** Opening hours, Beirut time ('10:00:00' → '03:00:00' = open past midnight). Null = no fixed hours. */
+  opens_at?: string | null;
+  closes_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -408,8 +484,17 @@ export interface MenuItem {
   name_en: string | null;
   description: string | null;
   price_lbp: number;
+  /** Old price shown crossed out (a standing discount), when set. */
+  compare_lbp?: number | null;
   image_path: string | null;
   is_available: boolean;
+  /** Daily dish: shown to customers only on the date in available_on (Beirut). */
+  daily?: boolean;
+  /** Pinned by the restaurant: its section shows first. */
+  pinned?: boolean;
+  available_on?: string | null;
+  /** A daily dish from tomorrow's menu, sent ahead: shown on that date too. */
+  next_available_on?: string | null;
   sort: number;
   created_at: string;
 }

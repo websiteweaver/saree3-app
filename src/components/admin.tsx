@@ -1,7 +1,7 @@
 import { Link, usePathname, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState, type ReactNode } from 'react';
-import { BackHandler, Modal, Pressable, Text, useWindowDimensions, View } from 'react-native';
+import { BackHandler, Modal, Platform, Pressable, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/providers/AuthProvider';
 import { useI18n } from '@/providers/LanguageProvider';
@@ -13,6 +13,9 @@ const NAV = [
   { href: '/admin/drivers', key: 'drivers', icon: '🏍️' },
   { href: '/admin/merchants', key: 'merchants', icon: '🏪' },
   { href: '/admin/restaurants', key: 'restaurants', icon: '🍔' },
+  { href: '/admin/bakeries', key: 'bakeries', icon: '🥖' },
+  { href: '/admin/shops', key: 'shops', icon: '🧺' },
+  { href: '/admin/partners', key: 'partners', icon: '🤝' },
   { href: '/admin/pricing', key: 'pricing', icon: '💲' },
   { href: '/admin/promos', key: 'promos', icon: '🎟️' },
   { href: '/admin/whatsapp', key: 'whatsapp', icon: '💬' },
@@ -114,7 +117,7 @@ function PhoneShell({ children }: { children: ReactNode }) {
       <View className="bg-navy-deep" style={{ paddingTop: insets.top }}>
         <Row className="h-14 justify-between px-4">
           {path !== '/admin' ? (
-            <Pressable onPress={back} accessibilityRole="button" accessibilityLabel={t('common.back')} className="-ms-2 flex-row items-center gap-1 rounded-xl px-2 py-2 active:bg-white/10">
+            <Pressable onPress={back} accessibilityRole="button" accessibilityLabel={t('common.back')} className="-ms-2 flex-row items-center gap-1 rounded-xl px-2 py-2 active:bg-glass/10">
               <Text className="text-xl font-black text-white">{lang === 'ar' ? '→' : '←'}</Text>
               <Text className="font-bold text-white">{inMore ? t('admin.navShort.more') : t('common.back')}</Text>
             </Pressable>
@@ -193,6 +196,7 @@ function AccountControls({ dark = false }: { dark?: boolean }) {
     <Row className="gap-2">
       <Chip label="العربية" active={lang === 'ar'} onPress={() => setLanguage('ar')} />
       <Chip label="English" active={lang === 'en'} onPress={() => setLanguage('en')} />
+      <Chip label="Français" active={lang === 'fr'} onPress={() => setLanguage('fr')} />
     </Row>
   );
   if (dark) {
@@ -234,13 +238,51 @@ export function Kpi({ label, value, tone = 'navy' }: { label: string; value: str
   );
 }
 
-/** Tiny cross-platform confirm/prompt helpers for admin actions. */
-export function askNumber(message: string, initial = ''): number | null {
-  if (typeof window !== 'undefined' && typeof window.prompt === 'function') {
+/** Number prompt for admin actions. The browser has window.prompt; the phone app has none,
+ *  so a small dialog (<NumberPromptHost/> in the admin layout) asks instead. */
+type Ask = { message: string; initial: string; done: (n: number | null) => void };
+let showAsk: ((a: Ask) => void) | null = null;
+
+export function askNumber(message: string, initial = ''): Promise<number | null> {
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.prompt === 'function') {
     const v = window.prompt(message, initial);
-    if (v == null) return null;
+    if (v == null) return Promise.resolve(null);
     const n = Number(v.replace(/[^\d-]/g, ''));
-    return Number.isFinite(n) ? n : null;
+    return Promise.resolve(Number.isFinite(n) ? n : null);
   }
-  return null;
+  return new Promise((done) => (showAsk ? showAsk({ message, initial, done }) : done(null)));
+}
+
+export function NumberPromptHost() {
+  const { t } = useI18n();
+  const [ask, setAsk] = useState<Ask | null>(null);
+  const [value, setValue] = useState('');
+  useEffect(() => {
+    showAsk = (a) => { setValue(a.initial); setAsk(a); };
+    return () => { showAsk = null; };
+  }, []);
+  const close = (n: number | null) => { ask?.done(n); setAsk(null); };
+  const ok = () => {
+    const n = Number(value.replace(/[^\d-]/g, ''));
+    close(value.trim() && Number.isFinite(n) ? n : null);
+  };
+  return (
+    <Modal visible={!!ask} transparent animationType="fade" onRequestClose={() => close(null)}>
+      <View className="flex-1 items-center justify-center bg-black/50 p-6">
+        <View className="w-full max-w-sm gap-3 rounded-3xl bg-white p-5">
+          <Text className="text-base font-bold text-navy">{ask?.message}</Text>
+          <TextInput value={value} onChangeText={setValue} keyboardType="numbers-and-punctuation" autoFocus selectTextOnFocus
+            className="rounded-xl bg-cream px-4 py-3 text-lg font-black text-navy" />
+          <Row className="gap-2">
+            <Pressable onPress={() => close(null)} className="h-12 flex-1 items-center justify-center rounded-2xl bg-cream">
+              <Text className="font-bold text-navy">{t('common.cancel')}</Text>
+            </Pressable>
+            <Pressable onPress={ok} className="h-12 flex-1 items-center justify-center rounded-2xl bg-brand">
+              <Text className="font-bold text-ink">OK</Text>
+            </Pressable>
+          </Row>
+        </View>
+      </View>
+    </Modal>
+  );
 }

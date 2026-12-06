@@ -1,311 +1,485 @@
 import * as Location from 'expo-location';
-import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { router, useFocusEffect, type Href } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Alert, Image, ImageBackground, Modal, Platform, Pressable, RefreshControl, ScrollView, Text, View, type ImageSourcePropType } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { AppMap } from '@/components/AppMap';
 import { SupportFab } from '@/components/SupportFab';
-import { ServicePicker } from '@/components/ServicePicker';
-import { Button, Card, Row } from '@/components/ui';
-import { ADDRESS_ICON, addressLine, listAddresses, markUsed, partsFromSaved, type AddressParts } from '@/lib/addresses';
-import { formatLbp } from '@/lib/format';
-import { coordsLabel, isMachineAddress, reverseGeocode } from '@/lib/geocode';
-import { BEIRUT_CENTER, type LatLng } from '@/lib/geo';
+import { Row } from '@/components/ui';
+import { ADDRESS_ICON, listAddresses } from '@/lib/addresses';
+import { formatDollars, formatLbp, formatUsd } from '@/lib/format';
+import { isMachineAddress, reverseGeocode } from '@/lib/geocode';
+import { perDollar, pointsOn, usePoints } from '@/lib/points';
+import { cartFromOrder, reorder } from '@/lib/reorder';
+import { ASSISTANT_HIDDEN, beirutToday, listRestaurants, logoUrl, restaurantName } from '@/lib/restaurants';
+import { OfferReels } from '@/components/OfferReels';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/providers/AuthProvider';
+import { useCart } from '@/providers/CartProvider';
 import { useI18n } from '@/providers/LanguageProvider';
-import type { ClientAddress, Quote, ServiceType } from '@/types/db';
+import type { ClientAddress, Order, PlaceKind, Restaurant } from '@/types/db';
 
-type Point = LatLng & { address: string; recipientName?: string; recipientPhone?: string; parts?: AddressParts };
+const IMG = {
+  restaurants: require('../../assets/home/restaurants.jpg'),
+  bakeries: require('../../assets/home/bakeries.jpg'),
+  laundry: require('../../assets/home/laundry.jpg'),
+  buy: require('../../assets/home/buy.jpg'),
+  package: require('../../assets/home/package.jpg'),
+  ride: require('../../assets/home/ride.jpg'),
+  assistant: require('../../assets/home/assistant.jpg'),
+};
 
-/** Saved-place details travel to the order screen so the customer doesn't type them again. */
-const partParams = (prefix: 'p' | 'd', parts?: AddressParts) =>
-  parts
-    ? {
-        [`${prefix}Street`]: parts.street,
-        [`${prefix}Bldg`]: parts.building,
-        [`${prefix}Floor`]: parts.floor,
-        [`${prefix}Apt`]: parts.apartment,
-        [`${prefix}Lm`]: parts.landmark,
-      }
-    : {};
-
-/** Client home: pick service → drop pickup pin → drop drop-off pin. */
+/**
+ * Customer home, Toters-style: where we deliver, a search bar, the services as
+ * big picture tiles, then the restaurants, bakeries and shops. The map only opens
+ * once the customer picks something that needs a location (client/send).
+ */
 export default function ClientHome() {
-  const { t, row, lang } = useI18n();
-  const { session, settings } = useAuth();
-  // Opened from search, a voice shortcut or the assistant: /client?service=URGENT&lat=..&lng=..
-  const params = useLocalSearchParams<{
-    service?: ServiceType; lat?: string; lng?: string;
-    // From a restaurant menu: the restaurant is the pickup, the basket fills the order.
-    pLat?: string; pLng?: string; pAddr?: string; store?: string; notes?: string; goods?: string; gcur?: string; k?: string;
-  }>();
-  const [service, setService] = useState<ServiceType>(params.service ?? 'PICKUP_DROPOFF');
-  const isRide = service === 'URGENT';
-  const [step, setStep] = useState<'pickup' | 'dropoff'>('pickup');
-  const [center, setCenter] = useState<LatLng>(BEIRUT_CENTER);
-  const [address, setAddress] = useState('');
-  const [pickup, setPickup] = useState<Point | null>(null);
-  const [centerOn, setCenterOn] = useState<LatLng | null>(null);
-  const [showPromo, setShowPromo] = useState(false);
-  const [feeQuote, setFeeQuote] = useState<Quote | null>(null);
+  const { t, lang, row, textStart } = useI18n();
+  const { session, settings, profile } = useAuth();
+  const [places, setPlaces] = useState<Restaurant[]>([]);
   const [saved, setSaved] = useState<ClientAddress[]>([]);
-
-  // Transparent price while choosing the drop-off: "Delivery fee: 300,000 LBP + goods value".
+  const [here, setHere] = useState('');
+  // 'FIRST': no order yet and the first one is free · 'SECOND': one order done, the 2nd is free.
+  const [showPromo, setShowPromo] = useState<false | 'FIRST' | 'SECOND'>(false);
+  const [welcome, setWelcome] = useState(false);
+  // Category chips (All / Restaurants / Bakeries / Shops) and the "Offers" filter, Toters-style.
+  const [cat, setCat] = useState<'all' | PlaceKind>('all');
+  const [offerIds, setOfferIds] = useState<Set<string>>(new Set());
   useEffect(() => {
-    if (!pickup) {
-      setFeeQuote(null);
-      return;
+    supabase.from('menu_offers').select('restaurant_id, ends_on, starts_on').eq('is_active', true).then(async ({ data }) => {
+      const today = (await beirutToday()) ?? new Date().toISOString().slice(0, 10);
+      const rows = (data as { restaurant_id: string; ends_on: string | null; starts_on: string }[]) ?? [];
+      setOfferIds(new Set(rows.filter((o) => (!o.ends_on || o.ends_on >= today) && o.starts_on <= today).map((o) => o.restaurant_id)));
+    });
+  }, []);
+  const [refreshing, setRefreshing] = useState(false);
+  const [recent, setRecent] = useState<Order[]>([]);
+  const [again, setAgain] = useState<string | null>(null);
+  const cart = useCart();
+  const showPoints = pointsOn(settings) && !!profile && profile.role !== 'company';
+  const { balance, reload: reloadPoints } = usePoints(showPoints);
+
+  const load = useCallback(async () => {
+    const [list, mine, past] = await Promise.all([
+      listRestaurants(),
+      session ? listAddresses(session.user.id) : Promise.resolve([] as ClientAddress[]),
+      session
+        ? supabase.from('orders').select('*').eq('client_id', session.user.id).eq('status', 'COMPLETED')
+            .order('created_at', { ascending: false }).limit(30)
+        : Promise.resolve({ data: [] }),
+    ]);
+    setPlaces(list);
+    setSaved(mine);
+    // One card per restaurant (or per trip), newest first.
+    const seen = new Set<string>();
+    const cards: Order[] = [];
+    for (const o of ((past.data as Order[]) ?? [])) {
+      const key = o.restaurant_id ?? `${o.service_type}|${o.pickup_address}|${o.dropoff_address}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cards.push(o);
+      if (cards.length >= 6) break;
     }
-    const h = setTimeout(async () => {
-      const { data } = await supabase
-        .rpc('quote_order', {
-          p_service_type: service,
-          p_pickup_lat: pickup.latitude,
-          p_pickup_lng: pickup.longitude,
-          p_dropoff_lat: center.latitude,
-          p_dropoff_lng: center.longitude,
-          p_item_amount: 0,
-          p_item_currency: 'LBP',
-        })
-        .single();
-      setFeeQuote((data as Quote) ?? null);
-    }, 450);
-    return () => clearTimeout(h);
-  }, [pickup, center.latitude, center.longitude, service]);
-  const geoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Restaurant basket carried through to the order screen (cleared if the pickup changes).
-  const [fromMenu, setFromMenu] = useState<{ store: string; notes: string; goods: string; gcur: string } | null>(null);
+    setRecent(cards);
+  }, [session]);
 
-  useEffect(() => {
-    if (service !== 'STORE_ORDER') setFromMenu(null);
-  }, [service]);
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load]),
+  );
 
-  useEffect(() => {
-    const lat = Number(params.pLat), lng = Number(params.pLng);
-    if (!params.k || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
-    setService('STORE_ORDER');
-    setPickup({ latitude: lat, longitude: lng, address: params.pAddr ?? '' });
-    setStep('dropoff');
-    setFromMenu({ store: params.store ?? '', notes: params.notes ?? '', goods: params.goods ?? '', gcur: params.gcur ?? 'LBP' });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.k]);
-
-  // A search result or a shortcut can point the map at an area.
-  useEffect(() => {
-    if (params.service) setService(params.service);
-    const lat = Number(params.lat), lng = Number(params.lng);
-    if (Number.isFinite(lat) && Number.isFinite(lng)) setCenterOn({ latitude: lat, longitude: lng });
-  }, [params.service, params.lat, params.lng]);
-
+  // "Deliver to": the street the phone is on (never a map code).
   useEffect(() => {
     (async () => {
-      const perm = await Location.requestForegroundPermissionsAsync();
-      if (!perm.granted) return;
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      setCenterOn({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
+      try {
+        const perm = await Location.requestForegroundPermissionsAsync();
+        if (!perm.granted) return;
+        const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        const line = await reverseGeocode({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
+        if (!isMachineAddress(line)) setHere(line.split('، ').slice(0, 2).join('، '));
+      } catch {
+        // no location: the header just says "Current location"
+      }
     })();
   }, []);
 
-  // The customer's own places: one tap instead of hunting for the building again.
   useEffect(() => {
-    if (!session) return;
-    listAddresses(session.user.id).then(setSaved);
-  }, [session]);
+    if (!session) { setShowPromo(settings?.first_order_free !== false ? 'FIRST' : false); return; }
+    // Free-delivery offers are for customers only. Wait until the account type is known: right after a
+    // restaurant, shop or captain signs in this screen opens for a moment before they are sent to their own.
+    if (!profile || profile.role !== 'client') return;
+    (async () => {
+      const { count } = await supabase
+        .from('orders')
+        .select('id', { count: 'exact', head: true })
+        .eq('client_id', session.user.id)
+        .neq('status', 'CANCELLED');
+      const n = count ?? 0;
+      if (n === 0 && settings?.first_order_free !== false) {
+        setShowPromo('FIRST');
+        // Welcome pop-up, once per account on this phone.
+        const key = `saree3:welcome-first-free:${session.user.id}`;
+        try {
+          if (!(await AsyncStorage.getItem(key))) { setWelcome(true); await AsyncStorage.setItem(key, '1'); }
+        } catch { /* storage unavailable: the banner still shows */ }
+      } else if (settings?.second_order_free) {
+        const { count: done } = await supabase
+          .from('orders')
+          .select('id', { count: 'exact', head: true })
+          .eq('client_id', session.user.id)
+          .eq('status', 'COMPLETED');
+        setShowPromo((done ?? 0) <= 1 && n <= 1 ? 'SECOND' : false);
+      } else setShowPromo(false);
+    })();
+  }, [session, profile?.role, settings?.first_order_free, settings?.second_order_free]);
 
-  useEffect(() => {
-    if (!session || !settings?.second_order_free) return;
-    supabase
-      .from('orders')
-      .select('id', { count: 'exact', head: true })
-      .eq('client_id', session.user.id)
-      .eq('status', 'COMPLETED')
-      .then(({ count }) => setShowPromo((count ?? 0) === 0));
-  }, [session, settings?.second_order_free]);
+  const go = (href: Href) => router.push(href);
+  const tell = (msg: string) => (Platform.OS === 'web' ? globalThis.alert?.(msg) : Alert.alert('', msg));
 
-  const onRegion = (c: LatLng) => {
-    setCenter(c);
-    if (geoTimer.current) clearTimeout(geoTimer.current);
-    geoTimer.current = setTimeout(async () => setAddress(await reverseGeocode(c)), 400);
-  };
-
-  const usePoint = (point: Point) => {
-    if (step === 'pickup') {
-      setPickup(point);
-      setStep('dropoff');
-      setCenterOn({ latitude: point.latitude, longitude: point.longitude });
-      return;
+  // Order again: a restaurant order refills the cart with today's menu; anything else reopens the order screen.
+  const orderAgain = async (o: Order) => {
+    setAgain(o.id);
+    try {
+      if (o.restaurant_id && o.cart_items?.length) {
+        const rebuilt = await cartFromOrder(o);
+        if (!rebuilt || !rebuilt.lines.length) {
+          tell(t('again.nothing'));
+          if (rebuilt) go({ pathname: '/client/restaurant/[id]', params: { id: rebuilt.place.id } });
+          return;
+        }
+        cart.fill(rebuilt.place, rebuilt.lines);
+        if (rebuilt.missing) tell(t('again.partly'));
+        go('/client/cart');
+        return;
+      }
+      await reorder(o.id);
+    } finally {
+      setAgain(null);
     }
-    router.push({
-      pathname: '/client/new-order',
-      params: {
-        service,
-        pLat: String(pickup!.latitude),
-        pLng: String(pickup!.longitude),
-        pAddr: pickup!.address,
-        dLat: String(point.latitude),
-        dLng: String(point.longitude),
-        dAddr: point.address,
-        rname: point.recipientName ?? '',
-        rphone: point.recipientPhone ?? '',
-        ...partParams('p', pickup!.parts),
-        ...partParams('d', point.parts),
-        ...(fromMenu ?? {}),
-      },
-    });
-    setStep('pickup');
-    setPickup(null);
-    setFromMenu(null);
   };
+  const send = (service: 'PICKUP_DROPOFF' | 'STORE_ORDER' | 'URGENT') => go({ pathname: '/client/send', params: { service } });
+  const listOf = (kind: PlaceKind) => go({ pathname: '/client/restaurants', params: { kind } });
+  // Places charge by distance, starting at their minimum; fall back to the flat Beirut price.
+  const minUsd = Number((settings as { restaurant_min_usd?: number | string } | null)?.restaurant_min_usd);
+  const fee = settings?.usd_rate_lbp && Number.isFinite(minUsd) && minUsd > 0
+    ? formatUsd(Math.round(minUsd * settings.usd_rate_lbp), settings.usd_rate_lbp)
+    : settings?.beirut_flat_lbp ? formatUsd(settings.beirut_flat_lbp, settings.usd_rate_lbp) : null;
+  const firstName = (profile?.full_name ?? '').trim().split(/\s+/)[0];
+  const ofKind = (k: PlaceKind) => places.filter((p) => (p.kind ?? 'restaurant') === k);
+  const laundries = places.filter((p) => p.flow === 'laundry');
+  // Best live offer at a laundry, shown on the tile ("-20%").
+  const [laundryDeal, setLaundryDeal] = useState(0);
+  useEffect(() => {
+    if (!laundries.length) return;
+    supabase.from('menu_offers').select('pct').in('restaurant_id', laundries.map((l) => l.id)).eq('is_active', true)
+      .then(({ data }) => setLaundryDeal(Math.max(0, ...((data as { pct: number }[]) ?? []).map((o) => o.pct))));
+  }, [laundries.map((l) => l.id).join()]);
 
-  const pickSaved = (a: ClientAddress) => {
-    markUsed(a.id);
-    usePoint({
-      latitude: Number(a.lat),
-      longitude: Number(a.lng),
-      address: addressLine(a, lang),
-      recipientName: a.recipient_name ?? undefined,
-      recipientPhone: a.recipient_phone ?? undefined,
-      parts: partsFromSaved(a),
-    });
-  };
+  const tile = (key: string, image: ImageSourcePropType, title: string, sub: string, onPress: () => void, big = false) => (
+    <Pressable
+      key={key}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      className="flex-1 overflow-hidden rounded-3xl bg-navy-deep"
+      style={{ height: big ? 150 : 128 }}
+    >
+      <ImageBackground source={image} resizeMode="cover" style={{ flex: 1 }}>
+        <View className="flex-1 justify-end p-3" style={{ backgroundColor: 'rgba(0,0,0,0.25)' }}>
+          <Text className={`${big ? 'text-lg' : 'text-sm leading-4'} font-black text-white ${textStart}`} numberOfLines={big ? 1 : 2}>{title}</Text>
+          <Text className={`text-xs text-white/80 ${textStart}`} numberOfLines={1}>{sub}</Text>
+        </View>
+      </ImageBackground>
+    </Pressable>
+  );
 
-  const confirmPoint = () => {
-    const point = { ...center, address: address || coordsLabel(center) };
-    usePoint(point);
+  const placeRow = (kind: PlaceKind, title: string) => {
+    const list = ofKind(kind);
+    if (!list.length) return null;
+    return (
+      <View key={kind} className="gap-3">
+        <Row className="items-center justify-between">
+          <Text className={`text-xl font-black text-navy ${textStart}`}>{title}</Text>
+          <Pressable onPress={() => listOf(kind)} hitSlop={8}>
+            <Text className="font-bold text-brand-ink">{t('home.seeAll')}</Text>
+          </Pressable>
+        </Row>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-3 pe-2">
+          {list.map((r) => {
+            const logo = logoUrl(r);
+            return (
+              <Pressable
+                key={r.id}
+                onPress={() => go({ pathname: '/client/restaurant/[id]', params: { id: r.id } })}
+                className="w-44 overflow-hidden rounded-3xl bg-white shadow-sm"
+              >
+                <View className="h-28 w-full items-center justify-center bg-navy-deep">
+                  {kind === 'bakery' ? (
+                    <ImageBackground source={IMG.bakeries} resizeMode="cover" style={{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
+                      {logo ? (
+                        <View style={{ width: 64, height: 64, borderRadius: 32, overflow: 'hidden', backgroundColor: '#fff', borderWidth: 2, borderColor: '#fff' }}>
+                          <Image source={{ uri: logo }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
+                        </View>
+                      ) : null}
+                    </ImageBackground>
+                  ) : logo ? (
+                    <Image source={{ uri: logo }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
+                  ) : (
+                    <Text className="text-4xl">{kind === 'bakery' ? '🥖' : kind === 'shop' ? '🛍️' : '🍔'}</Text>
+                  )}
+                </View>
+                <View className="gap-0.5 p-3">
+                  <Text numberOfLines={1} className={`text-base font-black text-navy ${textStart}`}>{restaurantName(r, lang)}</Text>
+                  {r.tagline ? <Text numberOfLines={1} className={`text-xs text-gray-500 ${textStart}`}>{r.tagline}</Text> : null}
+                  {fee ? <Text className={`mt-1 text-xs font-bold text-brand-ink ${textStart}`}>🛵 {t('home.deliveryFrom', { fee })}</Text> : null}
+                </View>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </View>
+    );
   };
 
   return (
-    <View className="flex-1">
-      <AppMap
-        className="flex-1"
-        showsUserLocation
-        centerOn={centerOn}
-        onRegionChangeComplete={onRegion}
-        markers={pickup ? [{ id: 'pickup', coordinate: pickup, kind: 'pickup' }] : []}
-      />
-
-      {/* Fixed centre pin */}
-      <View pointerEvents="none" className="absolute inset-0 items-center justify-center">
-        <View className="mb-10 items-center">
-          <View className={`rounded-full px-3 py-1 ${step === 'pickup' ? 'bg-brand' : 'bg-navy'}`}>
-            <Text className={`text-xs font-bold ${step === 'pickup' ? 'text-navy-deep' : 'text-white'}`}>{step === 'pickup' ? t(isRide ? 'ride.whereFrom' : 'client.whereFrom') : t(isRide ? 'ride.whereTo' : 'client.whereTo')}</Text>
-          </View>
-          <View className={`h-6 w-1 ${step === 'pickup' ? 'bg-brand' : 'bg-navy'}`} />
-          <View className={`h-3 w-3 rounded-full ${step === 'pickup' ? 'bg-brand' : 'bg-navy'}`} />
-        </View>
-      </View>
-
-      <SafeAreaView edges={['top']} className="absolute left-0 right-0 top-0 px-4">
-        <View className={`${row} mb-2 items-center gap-2`}>
+    <SafeAreaView edges={['top']} className="flex-1 bg-navy-deep">
+      <ScrollView
+        className="flex-1 bg-cream"
+        contentContainerClassName="pb-28"
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await Promise.all([load(), reloadPoints()]); setRefreshing(false); }} />}
+      >
+        {/* Header: where we deliver + search */}
+        <View className="gap-4 rounded-b-[28px] bg-navy-deep px-4 pb-5 pt-3">
+          <Row className="items-center justify-between gap-3">
+            <Pressable onPress={() => go('/client/addresses')} className="flex-1" accessibilityRole="button">
+              <Text className={`text-xs font-semibold text-white/60 ${textStart}`}>📍 {t('home.deliverTo')} ▾</Text>
+              <Text numberOfLines={1} className={`text-base font-black text-white ${textStart}`}>
+                {saved[0] ? `${ADDRESS_ICON[saved[0].kind]} ${saved[0].title}` : here || t('home.currentLocation')}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => go('/client/favourites')}
+              accessibilityRole="button"
+              accessibilityLabel={t('fav.title')}
+              className="h-11 w-11 items-center justify-center rounded-full bg-glass/10"
+            >
+              <Text className="text-lg">❤️</Text>
+            </Pressable>
+            {ASSISTANT_HIDDEN ? null : (
+              <Pressable
+                onPress={() => go('/client/assistant')}
+                accessibilityRole="button"
+                accessibilityLabel={t('assistant.title')}
+                className="h-11 w-11 items-center justify-center rounded-full bg-brand"
+              >
+                <Text className="text-lg">🎤</Text>
+              </Pressable>
+            )}
+          </Row>
+          {firstName ? <Text className={`text-2xl font-black text-white ${textStart}`}>{t('home.hello', { name: firstName })}</Text> : null}
           <Pressable
             accessibilityRole="search"
-            onPress={() => router.push('/client/search')}
-            className="h-11 flex-1 justify-center rounded-2xl bg-white px-4 shadow"
+            onPress={() => go('/client/search')}
+            className={`${row} h-12 items-center gap-2 rounded-2xl bg-white px-4`}
           >
-            <Text className="text-gray-400">🔍 {t('search.placeholder')}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('restaurants.title')}
-            onPress={() => router.push('/client/restaurants')}
-            className="h-11 flex-row items-center justify-center gap-1 rounded-2xl bg-brand px-3 shadow"
-          >
-            <Text className="text-lg">🍔</Text>
-            <Text className="font-bold text-navy-deep">{t('restaurants.button')}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('assistant.title')}
-            onPress={() => router.push('/client/assistant')}
-            className="h-11 w-11 items-center justify-center rounded-2xl bg-navy shadow"
-          >
-            <Text className="text-lg">🎤</Text>
+            <Text className="text-base">🔍</Text>
+            <Text className="flex-1 text-gray-400" numberOfLines={1}>{t('home.search')}</Text>
           </Pressable>
         </View>
-        <ServicePicker value={service} onChange={setService} />
-        {fromMenu && step === 'dropoff' ? (
-          <View className="mt-2 rounded-2xl bg-brand px-4 py-2">
-            <Text className="text-center text-sm font-bold text-navy-deep">{t('restaurants.pickDropoff', { name: fromMenu.store })}</Text>
-          </View>
-        ) : null}
-        {showPromo ? (
-          <View className="mt-2 rounded-2xl bg-navy px-4 py-2">
-            <Text className="text-center text-sm font-bold text-white">{t('client.firstOrderPromo')}</Text>
-          </View>
-        ) : null}
-      </SafeAreaView>
 
-      <View className="absolute bottom-0 left-0 right-0 p-4">
-        <View className={`${row} mb-3 items-center justify-between`}>
-          <SupportFab inline context="home" />
-          <Pressable
-          onPress={async () => {
-            const pos = await Location.getCurrentPositionAsync({});
-            setCenterOn({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
-          }}
-          className="rounded-full bg-white px-4 py-2 shadow"
-        >
-          <Text className="font-bold text-navy">📍 {t('client.useMyLocation')}</Text>
-        </Pressable>
-        </View>
-        {saved.length ? (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-2 pb-3 pe-2">
-            {saved.slice(0, 8).map((a) => (
-              <Pressable key={a.id} onPress={() => pickSaved(a)} className="rounded-full bg-white px-4 py-2 shadow">
-                <Text className="font-bold text-navy">{ADDRESS_ICON[a.kind]} {a.title}</Text>
+        <View className="gap-5 px-4 pt-5">
+          {showPromo ? (
+            <View className="rounded-3xl bg-brand px-5 py-4">
+              <Text className={`text-lg font-black text-navy-deep ${textStart}`}>
+                {showPromo === 'FIRST' ? t('home.firstFreeTitle') : t('home.promoTitle')}
+              </Text>
+              <Text className={`text-sm font-semibold text-navy-deep ${textStart}`}>
+                {showPromo === 'FIRST' ? t('home.firstFreeBody') : t('client.firstOrderPromo')}
+              </Text>
+            </View>
+          ) : null}
+
+          <Modal visible={welcome} transparent animationType="fade" onRequestClose={() => setWelcome(false)}>
+            <View className="flex-1 items-center justify-center bg-black/60 p-6">
+              <View className="w-full max-w-sm items-center gap-3 rounded-3xl bg-brand p-6">
+                <Text className="text-6xl">🎁</Text>
+                <Text className="text-center text-2xl font-black text-navy-deep">{t('home.firstFreeTitle')}</Text>
+                <Text className="text-center text-base font-semibold text-navy-deep">{t('home.firstFreePopup')}</Text>
+                <Pressable onPress={() => setWelcome(false)} accessibilityRole="button" className="mt-2 w-full rounded-2xl bg-navy-deep py-4">
+                  <Text className="text-center text-lg font-black text-white">{t('home.firstFreeCta')}</Text>
+                </Pressable>
+              </View>
+            </View>
+          </Modal>
+
+          {cart.count && cart.place ? (
+            <Pressable onPress={() => go('/client/cart')} className="rounded-3xl bg-navy px-5 py-4">
+              <Row className="items-center justify-between">
+                <Row className="flex-1 items-center gap-2">
+                  <View className="h-8 min-w-[32px] items-center justify-center rounded-full bg-brand px-2">
+                    <Text className="font-black text-navy-deep">{cart.count}</Text>
+                  </View>
+                  <Text numberOfLines={1} className="flex-1 text-base font-black text-white">
+                    🛒 {t('cart.viewCart')} · {restaurantName(cart.place, lang)}
+                  </Text>
+                </Row>
+                <Text className="font-black text-white">{formatUsd(cart.total)}</Text>
+              </Row>
+            </Pressable>
+          ) : null}
+
+          {/* Categories, like Toters: tap one to open that kind of place (All stays on this page) */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-2 pe-2">
+            {([['all', '✨', t('home.catAll')], ['restaurant', '🍔', t('home.services.restaurants')], ['bakery', '🥖', t('home.services.bakeries')], ['shop', '🛍️', t('home.shopsRow')]] as [('all' | PlaceKind), string, string][])
+              .filter(([k]) => k === 'all' || places.some((p) => (p.kind ?? 'restaurant') === k))
+              .map(([k, emoji, label]) => (
+                <Pressable
+                  key={k}
+                  onPress={() => (k === 'all' ? setCat('all') : listOf(k))}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: cat === k }}
+                  className={`flex-row items-center gap-2 rounded-full px-4 py-2.5 ${cat === k ? 'bg-navy-deep' : 'bg-white'}`}
+                >
+                  <Text className="text-lg">{emoji}</Text>
+                  <Text className={`font-black ${cat === k ? 'text-white' : 'text-navy'}`}>{label}</Text>
+                </Pressable>
+              ))}
+          </ScrollView>
+
+          {/* Kinds of food: each one opens the search for it */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-4 pe-2">
+            {([['🍔', 'burger', 'burger'], ['🍕', 'pizza', 'pizza'], ['🍗', 'fast', 'chicken'], ['🥙', 'lebanese', 'shawarma'], ['🥪', 'sandwich', 'sandwich'], ['🍰', 'sweets', 'cake'], ['☕', 'coffee', 'coffee']] as [string, string, string][]).map(([emoji, key, q]) => (
+              <Pressable key={key} onPress={() => go({ pathname: '/client/search', params: { q, cat: key } })} accessibilityRole="button" className="w-20 items-center gap-1.5">
+                <View className="h-16 w-16 items-center justify-center rounded-full bg-white shadow-sm">
+                  <Text style={{ fontSize: 32 }}>{emoji}</Text>
+                </View>
+                <Text numberOfLines={1} className="text-xs font-bold text-navy">{t(`home.cuisine.${key}`)}</Text>
               </Pressable>
             ))}
-            <Pressable onPress={() => router.push('/client/addresses')} className="rounded-full bg-navy px-4 py-2 shadow">
-              <Text className="font-bold text-white">＋ {t('addresses.add')}</Text>
-            </Pressable>
           </ScrollView>
-        ) : null}
 
-        <Card className="gap-3">
-          {pickup ? (
-            <Pressable onPress={() => { setStep('pickup'); setCenterOn(pickup); setPickup(null); setFromMenu(null); }}>
-              <View className={`${row} items-center gap-3`}>
-                <View className="h-3 w-3 rounded-full bg-brand" />
-                <Text numberOfLines={1} className="flex-1 text-sm text-gray-500">{isMachineAddress(pickup.address) ? `📍 ${t('client.pinnedPlace')}` : pickup.address}</Text>
-              </View>
+          {/* Quick filters */}
+          <Row className="gap-2">
+            <Pressable
+              onPress={() => go({ pathname: '/client/restaurants', params: { offers: '1' } })}
+              accessibilityRole="button"
+                            className={`flex-row items-center gap-2 rounded-full border px-4 py-2 border-gray-200 bg-white`}
+            >
+              <Text>🏷️</Text>
+              <Text className={`font-bold text-navy`}>{t('home.offersPill')}</Text>
+            </Pressable>
+          </Row>
+
+          {/* Services: two big tiles, then three smaller ones */}
+          <Row className="gap-3">
+            {tile('restaurants', IMG.restaurants, t('home.services.restaurants'), t('home.services.restaurantsSub'), () => listOf('restaurant'), true)}
+            {places.some((p) => p.kind === 'bakery') ? tile('bakeries', IMG.bakeries, t('home.services.bakeries'), t('home.services.bakeriesSub'), () => listOf('bakery'), true) : null}
+          </Row>
+          {/* Laundry: one wide tile under restaurants & bakeries. One laundry → straight to it. */}
+          {laundries.length ? (
+            <Pressable
+              onPress={() => (laundries.length === 1 ? go({ pathname: '/client/restaurant/[id]', params: { id: laundries[0].id } }) : listOf('shop'))}
+              accessibilityRole="button"
+              accessibilityLabel={t('home.services.laundry')}
+              className="overflow-hidden rounded-3xl bg-navy-deep"
+              style={{ height: 150 }}
+            >
+              <ImageBackground source={IMG.laundry} resizeMode="cover" style={{ flex: 1 }}>
+                <View className="flex-1 justify-end p-3" style={{ backgroundColor: 'rgba(0,0,0,0.3)' }}>
+                  {laundryDeal ? (
+                    <View className="absolute start-3 top-3 rounded-full bg-brand px-3 py-1"><Text className="text-xs font-black text-navy-deep">-{laundryDeal}%</Text></View>
+                  ) : null}
+                  <Text className={`text-lg font-black text-white ${textStart}`} numberOfLines={1}>{t('home.services.laundry')}</Text>
+                  <Text className={`text-xs text-white/80 ${textStart}`} numberOfLines={2}>{t('home.services.laundrySub')}</Text>
+                </View>
+              </ImageBackground>
             </Pressable>
           ) : null}
+          <OfferReels />
           <Row className="gap-3">
-            <View className={`h-3 w-3 rounded-full ${step === 'pickup' ? 'bg-brand' : 'bg-navy'}`} />
-            <View className="flex-1">
-              <Text className="text-xs font-semibold text-gray-400">{step === 'pickup' ? t('client.whereFrom') : t('client.whereTo')}</Text>
-              <Text numberOfLines={2} className="text-base font-bold text-navy">
-                {!address ? t('client.moveMap') : isMachineAddress(address) ? `📍 ${t('client.pinnedPlace')}` : address}
-              </Text>
-            </View>
+            {tile('buy', IMG.buy, t('home.services.buy'), t('home.services.buySub'), () => send('STORE_ORDER'))}
+            {tile('package', IMG.package, t('home.services.package'), t('home.services.packageSub'), () => send('PICKUP_DROPOFF'))}
           </Row>
-          {pickup && feeQuote ? (
-            <View className="rounded-2xl bg-brand-light px-4 py-3">
-              <Text className="text-center text-base font-black text-navy">
-                {feeQuote.discount_lbp >= feeQuote.delivery_fee_lbp && feeQuote.delivery_fee_lbp > 0
-                  ? t(isRide ? 'ride.feeLineFree' : 'client.feeLineFree')
-                  : t(isRide ? 'ride.feeLine' : 'client.feeLine', { fee: formatLbp(feeQuote.delivery_fee_lbp - feeQuote.discount_lbp, lang) })}
-              </Text>
+
+          {showPoints && balance != null ? (
+            <Pressable onPress={() => go('/client/points')} accessibilityRole="button">
+              <Row className="items-center gap-3 rounded-3xl bg-white p-4 shadow-sm">
+                <View className="h-12 w-12 items-center justify-center rounded-full bg-brand-light">
+                  <Text className="text-2xl">⭐</Text>
+                </View>
+                <View className="flex-1">
+                  <Text className={`text-base font-black text-navy ${textStart}`}>{t('points.homeCard', { points: balance.toLocaleString('en-US') })}</Text>
+                  <Text className={`text-sm text-navy-soft ${textStart}`}>
+                    {balance >= perDollar(settings)
+                      ? t('points.homeCardSub', { usd: formatDollars(Math.floor(balance / perDollar(settings))) })
+                      : t('points.homeCardSubNone')}
+                  </Text>
+                </View>
+                <Text className="text-2xl text-brand">›</Text>
+              </Row>
+            </Pressable>
+          ) : null}
+
+          {recent.length ? (
+            <View className="gap-3">
+              <Text className={`text-xl font-black text-navy ${textStart}`}>🔁 {t('again.title')}</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-3 pe-2">
+                {recent.map((o) => {
+                  const place = o.restaurant_id ? places.find((p) => p.id === o.restaurant_id) : undefined;
+                  const logo = place ? logoUrl(place) : null;
+                  const firstLine = String(o.package_notes ?? '').split('\n')[0];
+                  return (
+                    <View key={o.id} className="w-56 gap-2 rounded-3xl bg-white p-3 shadow-sm">
+                      <Row className="items-center gap-2">
+                        <View className="h-10 w-10 items-center justify-center overflow-hidden rounded-xl bg-navy-deep">
+                          {logo ? (
+                            <Image source={{ uri: logo }} style={{ width: '100%', height: '100%' }} />
+                          ) : (
+                            <Text className="text-lg">{o.service_type === 'URGENT' ? '🏍️' : o.service_type === 'STORE_ORDER' ? '🛍️' : '📦'}</Text>
+                          )}
+                        </View>
+                        <Text numberOfLines={1} className={`flex-1 font-black text-navy ${textStart}`}>
+                          {place ? restaurantName(place, lang) : o.store_name || o.dropoff_address}
+                        </Text>
+                      </Row>
+                      <Text numberOfLines={2} className={`min-h-[34px] text-xs text-gray-500 ${textStart}`}>{firstLine}</Text>
+                      <Row className="items-center justify-between">
+                        <Text className="text-xs font-bold text-navy-soft">{formatLbp(o.total_lbp, lang).split(' · ')[0]}</Text>
+                        <Pressable
+                          onPress={() => orderAgain(o)}
+                          disabled={again === o.id}
+                          className={`rounded-full px-3 py-1.5 ${again === o.id ? 'bg-cream' : 'bg-brand'}`}
+                        >
+                          <Text className="text-xs font-black text-navy-deep">{again === o.id ? '…' : t('again.button')}</Text>
+                        </Pressable>
+                      </Row>
+                    </View>
+                  );
+                })}
+              </ScrollView>
             </View>
           ) : null}
-          <Button
-            title={step === 'pickup' ? t(isRide ? 'ride.setPickup' : 'client.setPickup') : t(isRide ? 'ride.setDropoff' : 'client.setDropoff')}
-            variant={step === 'pickup' ? 'primary' : 'navy'}
-            onPress={confirmPoint}
-          />
-          <Pressable
-            onPress={() =>
-              router.push({
-                pathname: '/client/addresses',
-                params: { lat: String(center.latitude), lng: String(center.longitude), addr: address },
-              })
-            }
-          >
-            <Text className="text-center text-sm font-semibold text-navy-soft">⭐ {t('addresses.saveThisPlace')}</Text>
-          </Pressable>
-        </Card>
-      </View>
-    </View>
+
+          {cat === 'all' || cat === 'restaurant' ? placeRow('restaurant', t('home.restaurantsRow')) : null}
+          {cat === 'all' || cat === 'bakery' ? placeRow('bakery', t('home.bakeriesRow')) : null}
+          {cat === 'all' || cat === 'shop' ? placeRow('shop', t('home.shopsRow')) : null}
+
+          {/* Talk to SAREE3 */}
+          {ASSISTANT_HIDDEN ? null : <Pressable onPress={() => go('/client/assistant')} className="overflow-hidden rounded-3xl bg-navy-deep">
+            <Row className="items-center gap-4 p-4">
+              <Image source={IMG.assistant} style={{ width: 72, height: 72, borderRadius: 36 }} />
+              <View className="flex-1">
+                <Text className={`text-lg font-black text-white ${textStart}`}>🎤 {t('home.assistantTitle')}</Text>
+                <Text className={`text-sm text-white/70 ${textStart}`}>{t('home.assistantSub')}</Text>
+              </View>
+              <Text className="text-2xl text-brand">›</Text>
+            </Row>
+          </Pressable>}
+        </View>
+      </ScrollView>
+      <SupportFab context="home" />
+    </SafeAreaView>
   );
 }

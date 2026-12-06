@@ -132,8 +132,8 @@ export function AppMap({
       </Map>
 
       {/* OpenStreetMap's licence asks for credit wherever the map is shown. */}
-      <View className="absolute bottom-1 left-1 rounded bg-white/75 px-1.5 py-0.5">
-        <Text className="text-[9px] text-gray-600">{MAP_ATTRIBUTION}</Text>
+      <View className="absolute bottom-1 left-1 rounded bg-glass/75 px-1.5 py-0.5">
+        <Text className="text-[9px] text-navy-deep/70">{MAP_ATTRIBUTION}</Text>
       </View>
     </View>
   );

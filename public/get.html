@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAREE3 · سريع — Download</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/favicon-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="description" content="Get the SAREE3 delivery app · حمّل تطبيق سريع">
+<style>
+  :root { --bg:#0a0a0a; --card:#161616; --brand:#F86205; --text:#ffffff; --muted:#b8b8b8; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:16px;
+         background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif; }
+  .card { width:100%; max-width:400px; background:var(--card); border-radius:28px; padding:32px 24px; text-align:center; }
+  img { width:96px; height:96px; border-radius:24px; }
+  h1 { margin:16px 0 4px; font-size:26px; }
+  p { margin:0 0 24px; color:var(--muted); line-height:1.5; }
+  a.btn { display:block; margin:10px 0; padding:16px; border-radius:18px; font-weight:800; font-size:17px;
+          text-decoration:none; background:var(--brand); color:#111; }
+  a.alt { background:transparent; color:var(--text); border:2px solid #333; }
+  .note { font-size:13px; color:var(--muted); margin-top:14px; }
+</style>
+</head>
+<body>
+<main class="card">
+  <img src="/saree3-icon.png" alt="SAREE3" onerror="this.style.display='none'">
+  <h1>سريع · SAREE3</h1>
+  <p>توصيل، مشاوير، ومطاعم بكبسة زر<br>Delivery, rides and restaurants in one tap</p>
+  <a class="btn" id="android" href="https://play.google.com/store/apps/details?id=lb.saree3.app">Google Play · أندرويد</a>
+  <a class="btn" id="ios" href="#" style="display:none">App Store · آيفون</a>
+  <a class="btn alt" href="/">افتح على الويب · Open on the web</a>
+  <div class="note" id="iosNote" style="display:none">نسخة الآيفون جايي قريباً. فيك تستعمل سريع من المتصفح هلّق.<br>iPhone app coming soon — use SAREE3 in your browser for now.</div>
+</main>
+<script>
+  // One QR code for everyone: phones go straight to their store.
+  // When the iPhone app is live, put its App Store link here — the QR code stays the same.
+  var IOS_URL = '';
+  var PLAY_URL = 'https://play.google.com/store/apps/details?id=lb.saree3.app';
+  var ua = navigator.userAgent || '';
+  var isAndroid = /android/i.test(ua);
+  var isIOS = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (IOS_URL) { var b = document.getElementById('ios'); b.href = IOS_URL; b.style.display = 'block'; }
+  if (isAndroid) { location.replace(PLAY_URL); }
+  else if (isIOS) { if (IOS_URL) location.replace(IOS_URL); else document.getElementById('iosNote').style.display = 'block'; }
+</script>
+</body>
+</html>

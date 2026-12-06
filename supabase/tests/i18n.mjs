@@ -21,6 +21,7 @@ function load(file) {
 
 const en = load('src/i18n/en.ts');
 const ar = load('src/i18n/ar.ts');
+const fr = load('src/i18n/fr.ts');
 
 const flat = (o) => {
   const out = [];
@@ -34,6 +35,7 @@ const get = (o, p) => p.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
 
 const enKeys = flat(en);
 const arKeys = flat(ar);
+const frKeys = flat(fr);
 
 // Every key used in the code, including list('…') and the literal halves of
 // template keys like `status.${x}` (those are checked by prefix instead).
@@ -77,6 +79,11 @@ for (const p of [...prefixes].sort()) {
 }
 for (const k of enKeys) if (!arKeys.includes(k)) problems.push(`in en but not ar: ${k}`);
 for (const k of arKeys) if (!enKeys.includes(k)) problems.push(`in ar but not en: ${k}`);
+for (const k of enKeys) if (!frKeys.includes(k)) problems.push(`in en but not fr: ${k}`);
+for (const k of frKeys) if (!enKeys.includes(k)) problems.push(`in fr but not en: ${k}`);
+// The same {{blanks}} in every language, or a value would go missing on screen.
+const blanks = (s) => (String(s).match(/\{\{?\w+\}?\}/g) ?? []).sort().join(',');
+for (const k of enKeys) if (typeof get(en, k) === 'string' && blanks(get(en, k)) !== blanks(get(fr, k))) problems.push(`blanks differ in fr: ${k}`);
 
 console.log(`checked ${used.size} keys used in ${files.length} files · ${enKeys.length} strings in each dictionary`);
 if (problems.length) {

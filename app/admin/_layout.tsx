@@ -1,5 +1,6 @@
 import { Redirect, Slot } from 'expo-router';
-import { AdminShell } from '@/components/admin';
+import { SwipeBack } from '@/components/SwipeBack';
+import { AdminShell, NumberPromptHost } from '@/components/admin';
 import { useAuth } from '@/providers/AuthProvider';
 
 export default function AdminLayout() {
@@ -9,6 +10,8 @@ export default function AdminLayout() {
   return (
     <AdminShell>
       <Slot />
+      <NumberPromptHost />
+      <SwipeBack home="/admin" mains={['/admin']} />
     </AdminShell>
   );
 }

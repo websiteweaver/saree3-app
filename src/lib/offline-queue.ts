@@ -92,7 +92,7 @@ export async function queueAdvance(
 }
 
 /** True when the failure looks like "no signal" rather than "the server said no". */
-function isNetworkish(message: string): boolean {
+export function isNetworkish(message: string): boolean {
   const m = message.toLowerCase();
   return (
     m.includes('network') ||

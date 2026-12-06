@@ -11,10 +11,11 @@ import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/providers/AuthProvider';
 import { useI18n } from '@/providers/LanguageProvider';
 import type { Order } from '@/types/db';
+import { SignInGate } from '@/components/SignInGate';
 
 const ICON = { PICKUP_DROPOFF: '📦', STORE_ORDER: '🛍️', URGENT: '🏍️' } as const;
 
-export default function Orders() {
+function Orders() {
   const { t, lang } = useI18n();
   const { session } = useAuth();
   const [orders, setOrders] = useState<Order[]>([]);
@@ -51,7 +52,7 @@ export default function Orders() {
             className="rounded-3xl bg-white p-4"
           >
             <Row className="justify-between">
-              <Text className="text-base font-bold text-navy">{ICON[item.service_type]} {t(`services.${item.service_type}`)}</Text>
+              <Text numberOfLines={1} className="flex-1 pe-2 text-base font-bold text-navy">{ICON[item.service_type]} {item.store_name?.trim() || t(`services.${item.service_type}`)}</Text>
               <StatusPill
                 label={t(`status.${item.status}`)}
                 tone={
@@ -93,5 +94,13 @@ export default function Orders() {
       />
       <SupportFab context="orders" />
     </SafeAreaView>
+  );
+}
+
+export default function OrdersScreen() {
+  return (
+    <SignInGate>
+      <Orders />
+    </SignInGate>
   );
 }

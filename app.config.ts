@@ -16,13 +16,16 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   name: 'SAREE3 سريع',
   slug: 'saree3',
   scheme: 'saree3',
-  // Raise this (1.1.0 → 1.2.0…) whenever a store build adds native code (a new library,
-  // a new permission). Over-the-air updates only go to phones with the same version, so
-  // an update can never land on an app it doesn't fit.
-  version: '1.1.0',
-  // Over-the-air updates (EAS Update): screen and text changes reach phones without a
-  // Play Store release.
-  runtimeVersion: { policy: 'appVersion' },
+  // The version people see in the stores. Raise it for every store release
+  // (1.1.1 = the iPhone build with push notifications back on; 1.1.2 = new categories,
+  // area list, "my location" button).
+  version: '1.1.2',
+  // Over-the-air updates (EAS Update) reach every phone with the same runtime version,
+  // without a store release. Raise this one (1.1.0 → 1.2.0…) only when a build adds
+  // native code (a new library, a new permission), so an update never lands on an app
+  // it doesn't fit. 1.1.1 only turns push back on, so it stays 1.1.0 and the phones
+  // that already have 1.1.0 keep getting updates.
+  runtimeVersion: '1.1.0',
   updates: {
     url: `https://u.expo.dev/${EAS_PROJECT_ID}`,
     checkAutomatically: 'ON_LOAD',
@@ -30,7 +33,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   orientation: 'portrait',
   icon: './assets/icon.png',
-  userInterfaceStyle: 'light',
+  userInterfaceStyle: 'automatic', // lets "Same as phone" follow the phone's dark mode
   ios: {
     bundleIdentifier: 'lb.saree3.app',
     supportsTablet: false,
@@ -38,9 +41,9 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     infoPlist: {
       NSLocationWhenInUseUsageDescription:
         'SAREE3 uses your location to set pickup points and show nearby drivers.',
-      NSLocationAlwaysAndWhenInUseUsageDescription:
-        'Drivers share their location while online so nearby orders reach them first.',
-      UIBackgroundModes: ['location', 'fetch', 'remote-notification'],
+      // No background location on iPhone (App Review 2.5.4): captains on iPhone share their
+      // location while the app is open; Android captains keep background tracking.
+      UIBackgroundModes: ['remote-notification'],
     },
   },
   android: {
@@ -67,11 +70,25 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       'android.permission.READ_MEDIA_IMAGES',
       'android.permission.READ_MEDIA_VIDEO',
       'android.permission.READ_EXTERNAL_STORAGE',
-      'android.permission.WRITE_EXTERNAL_STORAGE',
+      // WRITE_EXTERNAL_STORAGE is added back only for Android ≤ 9, where the camera needs it
+      // (plugins/withOldAndroidCamera.js).
     ],
   },
+  web: {
+    favicon: './assets/favicon.png',
+    name: 'SAREE3 سريع',
+    shortName: 'SAREE3',
+    themeColor: '#0a0a0a',
+    backgroundColor: '#0a0a0a',
+  },
   plugins: [
+    // Temporary iPhone build without push (Apple hasn't enabled the capability yet):
+    // run the build with SAREE3_IOS_NO_PUSH=1. Listed first on purpose: Expo runs the
+    // plugins' file changes last-to-first, so this one goes after expo-notifications.
+    // Normal builds don't use this.
+    ...(process.env.SAREE3_IOS_NO_PUSH === '1' ? ['./plugins/withoutIosPush'] : []),
     'expo-router',
+    './plugins/withOldAndroidCamera',
     [
       'expo-splash-screen',
       {
@@ -83,7 +100,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     ],
     [
       'expo-audio',
-      { microphonePermission: 'SAREE3 uses the microphone when you talk to the assistant instead of typing.' },
+      { microphonePermission: 'SAREE3 uses the microphone when you talk to the assistant instead of typing.', enableBackgroundPlayback: false },
     ],
     [
       'expo-image-picker',
@@ -108,7 +125,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       {
         isAndroidBackgroundLocationEnabled: true,
         isAndroidForegroundServiceEnabled: true,
-        isIosBackgroundLocationEnabled: true,
+        isIosBackgroundLocationEnabled: false,
       },
     ],
     [
@@ -120,7 +137,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     ],
     '@maplibre/maplibre-react-native',
     'expo-asset',
-    'expo-video',
+    ['expo-video', { supportsBackgroundPlayback: false, supportsPictureInPicture: false }],
   ],
   // Arabic is a first-class language: allow the OS to flip layouts to RTL.
   extra: {

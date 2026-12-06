@@ -53,10 +53,12 @@ export async function markUsed(id: string): Promise<void> {
 }
 
 /** The one line that goes on the order and that the captain reads. */
-export function addressLine(a: Pick<ClientAddress, 'address' | 'building' | 'floor' | 'apartment' | 'landmark'>, lang: 'ar' | 'en'): string {
+export function addressLine(a: Pick<ClientAddress, 'address' | 'building' | 'floor' | 'apartment' | 'landmark'>, lang: 'ar' | 'en' | 'fr'): string {
   const w = lang === 'ar'
     ? { b: 'بناية', f: 'طابق', a: 'شقة' }
-    : { b: 'Bldg', f: 'Floor', a: 'Apt' };
+    : lang === 'fr'
+      ? { b: 'Imm.', f: 'Étage', a: 'Appt' }
+      : { b: 'Bldg', f: 'Floor', a: 'Apt' };
   return [
     a.address?.trim(),
     a.building?.trim() && `${w.b} ${a.building.trim()}`,
@@ -89,18 +91,26 @@ export type AddressParts = {
 
 export const emptyParts = (street = ''): AddressParts => ({ street, building: '', floor: '', apartment: '', landmark: '' });
 
+/** A placeholder typed as a value ("Building", "bldg", "-", "مبنى") is treated as empty, so the
+ *  app asks for the real one instead of sending the captain to "Building". */
+const GENERIC = /^(building|bldg|bld|the building|floor|flat|apt|apartment|n\/?a|none|no|x+|-+|\.+|test|مبنى|بناية|بنايه|البناية|طابق|شقة|لا|لا يوجد)$/i;
+export const realPart = (v: string | null | undefined) => {
+  const t = (v ?? '').trim();
+  return GENERIC.test(t) ? '' : t;
+};
+
 export function partsFromSaved(a: ClientAddress): AddressParts {
   return {
     street: a.address ?? '',
-    building: a.building ?? '',
-    floor: a.floor ?? '',
-    apartment: a.apartment ?? '',
-    landmark: a.landmark ?? '',
+    building: realPart(a.building),
+    floor: realPart(a.floor),
+    apartment: realPart(a.apartment),
+    landmark: realPart(a.landmark),
   };
 }
 
 /** The line written on the order: "Bliss St، بناية Salam، طابق 3، شقة 5، قبال الصيدلية". */
-export function partsLine(p: AddressParts, lang: 'ar' | 'en'): string {
+export function partsLine(p: AddressParts, lang: 'ar' | 'en' | 'fr'): string {
   return addressLine({ address: p.street, building: p.building, floor: p.floor, apartment: p.apartment, landmark: p.landmark }, lang);
 }
 
@@ -144,10 +154,10 @@ export async function rememberAddress(
     const same = nearestSaved(list, lat, lng);
     const detail = {
       address: parts.street.trim(),
-      building: parts.building.trim() || null,
-      floor: parts.floor.trim() || null,
-      apartment: parts.apartment.trim() || null,
-      landmark: parts.landmark.trim() || null,
+      building: realPart(parts.building) || null,
+      floor: realPart(parts.floor) || null,
+      apartment: realPart(parts.apartment) || null,
+      landmark: realPart(parts.landmark) || null,
       ...(recipient?.name ? { recipient_name: recipient.name.trim() } : {}),
       ...(recipient?.phone ? { recipient_phone: recipient.phone.trim() } : {}),
     };

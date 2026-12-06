@@ -36,6 +36,9 @@ export async function ensureAndroidChannels() {
 }
 
 /** Asks permission, fetches the Expo push token and stores it for this user. */
+/** This phone's push token, so signing out can stop pushes for that account. */
+export let lastToken: string | null = null;
+
 export async function registerForPushNotifications(userId: string): Promise<string | null> {
   if (Platform.OS === 'web' || !Device.isDevice) return null;
   await ensureAndroidChannels();
@@ -53,9 +56,13 @@ export async function registerForPushNotifications(userId: string): Promise<stri
   }
 
   const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId });
-  await supabase
-    .from('push_tokens')
-    .upsert({ token, user_id: userId, platform: Platform.OS, updated_at: new Date().toISOString() });
+  // Through a function: the same phone may have belonged to another account before.
+  const { error } = await supabase.rpc('register_push_token', { p_token: token, p_platform: Platform.OS });
+  if (error) {
+    // Older backend without the function: fall back to the direct write.
+    await supabase.from('push_tokens').upsert({ token, user_id: userId, platform: Platform.OS, updated_at: new Date().toISOString() });
+  }
+  lastToken = token;
   return token;
 }
 
@@ -64,6 +71,15 @@ export function ringNewOffer(title: string, body: string, orderId: string) {
   if (Platform.OS === 'web') return;
   return Notifications.scheduleNotificationAsync({
     content: { title, body, sound: 'default', data: { type: 'ORDER_OFFER', orderId } },
+    trigger: Platform.OS === 'android' ? { channelId: 'dispatch' } : null,
+  });
+}
+
+/** Restaurant app: a new order arrived while the orders screen is open. */
+export function ringRestaurantOrder(title: string, body: string, orderId: string) {
+  if (Platform.OS === 'web') return;
+  return Notifications.scheduleNotificationAsync({
+    content: { title, body, sound: 'default', data: { type: 'RESTAURANT_ORDER', orderId } },
     trigger: Platform.OS === 'android' ? { channelId: 'dispatch' } : null,
   });
 }

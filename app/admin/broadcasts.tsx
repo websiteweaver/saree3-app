@@ -75,6 +75,9 @@ export default function AdminBroadcasts() {
                 </Text>
               ) : null}
               <Text className="text-xs text-gray-500">{t('wa.broadcast.note')}</Text>
+              {sendWa ? (
+                <Text className="mt-1 text-xs font-bold text-danger">⚠️ {t('wa.broadcast.costWarning', { n: String(wa?.opted_in ?? 0) })}</Text>
+              ) : null}
             </View>
           ) : null}
           <Button title={`📣 ${t('admin.send')}`} onPress={send} loading={sending} disabled={!titleAr || !bodyAr || (!sendPush && !(sendWa && audience !== 'DRIVERS'))} />

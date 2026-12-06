@@ -1,13 +1,15 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Alert, Modal, Pressable, Switch, Text, View } from 'react-native';
+import * as Notifications from 'expo-notifications';
+import { Linking, Modal, Platform, Pressable, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppMap } from '@/components/AppMap';
 import { PendingSync } from '@/components/PendingSync';
 import { IncomingOrderModal } from '@/components/IncomingOrderModal';
 import { Button, Row } from '@/components/ui';
 import { useIncomingOffers } from '@/hooks/useIncomingOffers';
+import { notify } from '@/lib/alert';
 import { formatLbp } from '@/lib/format';
 import { toLatLng } from '@/lib/geo';
 import { startDriverTracking, stopDriverTracking } from '@/lib/location-task';
@@ -55,14 +57,25 @@ export default function DriverHome() {
     }
     setToggling(true);
     try {
-      if (next) await startDriverTracking('idle');
+      const perm = next ? await startDriverTracking('idle') : null;
       const { error } = await supabase.from('drivers').update({ is_online: next }).eq('id', uid);
       if (error) throw new Error(rpcErrorKey(error.message));
       if (!next) await stopDriverTracking();
       await refresh();
+      if (next) {
+        // Online, but orders won't reach them with the screen locked: say so, with a way to fix it.
+        const notif = Platform.OS === 'web' ? null : await Notifications.getPermissionsAsync().catch(() => null);
+        const warn = perm === 'foreground-only' && Platform.OS !== 'ios' ? 'errors.backgroundDenied' : notif && !notif.granted ? 'errors.notificationsOff' : null;
+        if (warn) {
+          notify(t(warn), '', [
+            { text: t('common.cancel'), style: 'cancel' },
+            { text: t('driver.openSettings'), onPress: () => Linking.openSettings() },
+          ]);
+        }
+      }
     } catch (e) {
       const key = e instanceof Error ? e.message : 'GENERIC';
-      Alert.alert(t(key === 'locationDenied' ? 'errors.locationDenied' : `errors.${key}`));
+      notify(t(key === 'locationDenied' ? 'errors.locationDenied' : `errors.${key}`));
     } finally {
       setToggling(false);
     }
@@ -71,12 +84,14 @@ export default function DriverHome() {
   const accept = async (orderId: string) => {
     const { data, error } = await supabase.rpc('accept_order', { p_order_id: orderId }).single();
     if (error) {
-      Alert.alert(t(`errors.${rpcErrorKey(error.message)}`));
+      notify(t(`errors.${rpcErrorKey(error.message)}`));
       if (current) dismiss(current.offer.id);
       return;
     }
     if (current) dismiss(current.offer.id);
-    await startDriverTracking('active');
+    setActiveJob(data as Order);
+    // The job is ours already: a GPS hiccup must not keep the captain off its screen.
+    startDriverTracking('active').catch(() => {});
     router.push({ pathname: '/driver/job/[id]', params: { id: (data as Order).id } });
   };
 

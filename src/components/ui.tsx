@@ -2,6 +2,7 @@ import { ActivityIndicator, Platform, Pressable, Text, TextInput, View, type Tex
 import type { ReactNode } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useI18n } from '@/providers/LanguageProvider';
+import { useAppearance } from '@/providers/AppearanceProvider';
 
 /**
  * Height of Android's on-screen buttons / gesture bar. Android draws the app
@@ -43,6 +44,7 @@ const textVariants = {
 
 export function Button({ title, onPress, variant = 'primary', loading, disabled, icon, className = '' }: ButtonProps) {
   const { row } = useI18n();
+  const { colors } = useAppearance();
   return (
     <Pressable
       accessibilityRole="button"
@@ -53,7 +55,7 @@ export function Button({ title, onPress, variant = 'primary', loading, disabled,
       } ${className}`}
     >
       {loading ? (
-        <ActivityIndicator color={variant === 'navy' || variant === 'danger' ? '#fff' : '#161616'} />
+        <ActivityIndicator color={variant === 'navy' || variant === 'danger' ? '#fff' : variant === 'primary' ? '#161616' : colors.text} />
       ) : (
         <>
           {icon}

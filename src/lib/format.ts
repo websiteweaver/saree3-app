@@ -11,7 +11,9 @@ export function setUsdRate(rate: number | null | undefined) {
 /** 3 → "$3", 3.35 → "$3.35". */
 export function formatDollars(usd: number): string {
   const cents = Math.round(usd * 100);
-  return cents % 100 === 0 ? `$${(cents / 100).toLocaleString('en-US')}` : `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  // LRM marks keep "$" in front of the digits inside right-to-left (Arabic) text.
+  const body = cents % 100 === 0 ? (cents / 100).toLocaleString('en-US') : (cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `\u200E$${body}\u200E`;
 }
 
 /** Just the Lebanese pounds: "268,500 ل.ل" / "268,500 L.L". */
@@ -47,7 +49,7 @@ export function formatKm(km: number | null | undefined, lang: Language = 'ar'): 
 
 export function formatTime(iso: string | null | undefined, lang: Language = 'ar'): string {
   if (!iso) return '—';
-  return new Date(iso).toLocaleString(lang === 'ar' ? 'ar-LB' : 'en-LB', {
+  return new Date(iso).toLocaleString(lang === 'ar' ? 'ar-LB' : lang === 'fr' ? 'fr-LB' : 'en-LB', {
     hour: '2-digit',
     minute: '2-digit',
     day: 'numeric',
@@ -57,7 +59,11 @@ export function formatTime(iso: string | null | undefined, lang: Language = 'ar'
 
 /** Normalises Lebanese numbers to E.164: "03 123 456" / "81865658" → "+9613123456" / "+96181865658". */
 export function toLebanesePhone(input: string): string {
-  const digits = input.replace(/\D/g, '');
+  const trimmed = input.trim();
+  const digits = trimmed.replace(/\D/g, '');
+  // Numbers from other countries come in as "+33…" or "0033…": keep them as they are.
+  if (trimmed.startsWith('+')) return `+${digits}`;
+  if (trimmed.startsWith('00')) return `+${digits.slice(2)}`;
   if (digits.startsWith('961')) return `+${digits}`;
   const local = digits.startsWith('0') ? digits.slice(1) : digits;
   return `+961${local}`;

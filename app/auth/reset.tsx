@@ -1,10 +1,11 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { ScrollView, Text } from 'react-native';
+import { KeyboardAvoidingView, ScrollView, Text } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button, Field } from '@/components/ui';
 import { supabase } from '@/lib/supabase';
 import { useI18n } from '@/providers/LanguageProvider';
+import { cleanEmail } from '@/lib/email';
 
 /** Password reset with a 6-digit code sent by email (the Supabase "Reset password" template must include {{ .Token }}). */
 export default function Reset() {
@@ -15,7 +16,7 @@ export default function Reset() {
   const [step, setStep] = useState<'email' | 'code'>('email');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const addr = email.trim().toLowerCase();
+  const addr = cleanEmail(email);
 
   const send = async () => {
     setLoading(true);
@@ -43,11 +44,12 @@ export default function Reset() {
 
   return (
     <SafeAreaView className="flex-1 bg-cream">
-      <ScrollView contentContainerClassName="p-6 gap-2">
+      <KeyboardAvoidingView behavior="padding" className="flex-1">
+      <ScrollView contentContainerClassName="p-6 gap-2" keyboardShouldPersistTaps="handled">
         <Text className="mb-4 text-3xl font-black text-navy">{t('auth.resetTitle')}</Text>
         {step === 'email' ? (
           <>
-            <Field label={t('auth.email')} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />
+            <Field label={t('auth.email')} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} />
             <Button title={t('auth.sendCode')} onPress={send} loading={loading} disabled={!addr.includes('@')} />
           </>
         ) : (
@@ -61,6 +63,7 @@ export default function Reset() {
         {error ? <Text className="mt-3 text-center text-danger">{error}</Text> : null}
         <Button title={t('common.back')} variant="ghost" onPress={() => router.back()} />
       </ScrollView>
+    </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }

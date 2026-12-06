@@ -23,7 +23,9 @@ export type PushMessage = {
 export async function sendExpoPush(supabase: SupabaseClient, messages: PushMessage[]) {
   const results: unknown[] = [];
   for (let i = 0; i < messages.length; i += 100) {
-    const batch = messages.slice(i, i + 100);
+    // "high" makes Android wake the phone and show it even when the app is closed or the
+    // phone is idle; Expo's default ("normal") can be held back until the app is opened.
+    const batch = messages.slice(i, i + 100).map((m) => ({ priority: 'high' as const, sound: 'default' as const, ...m }));
     const res = await fetch('https://exp.host/--/api/v2/push/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -35,6 +37,12 @@ export async function sendExpoPush(supabase: SupabaseClient, messages: PushMessa
       .map((t, idx) => (t.status === 'error' && t.details?.error === 'DeviceNotRegistered' ? batch[idx].to : null))
       .filter(Boolean) as string[];
     if (dead.length) await supabase.from('push_tokens').delete().in('token', dead);
+    // Any other failure (e.g. InvalidCredentials = the Android FCM key is missing in Expo) shows in the logs.
+    for (const [idx, t] of tickets.entries()) {
+      if (t.status === 'error' && t.details?.error !== 'DeviceNotRegistered') {
+        console.error(`push failed (${batch[idx].to.slice(0, 30)}…): ${t.details?.error ?? ''} ${(t as { message?: string }).message ?? ''}`);
+      }
+    }
     results.push(json);
   }
   return results;

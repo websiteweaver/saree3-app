@@ -8,14 +8,27 @@
 //   WA_GRAPH_VERSION    optional, defaults to v25.0
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { renderTemplate, TEMPLATES, type TemplateName } from './wa-templates.ts';
-import { dollars } from './expo-push.ts';
+import { dollars, sendExpoPush } from './expo-push.ts';
 
 export type Lang = 'ar' | 'en';
 export type WaResult = { id?: string; error?: string };
 
 const graph = () => `https://graph.facebook.com/${Deno.env.get('WA_GRAPH_VERSION') ?? 'v25.0'}`;
 
+/** Digits only, international format: "+961 81 223 452", "0081223452", "081223452" and "81223452" all become 96181223452. */
+export function waNumber(raw: unknown): string {
+  let d = String(raw ?? '').replace(/\D/g, '');
+  if (d.startsWith('00')) d = d.slice(2);
+  if (d.startsWith('9610')) d = '961' + d.slice(4);
+  if (!d.startsWith('961')) {
+    if (d.startsWith('0')) d = d.slice(1);
+    if (d.length >= 7 && d.length <= 8) d = '961' + d;
+  }
+  return d;
+}
+
 async function post(payload: Record<string, unknown>, bare = false): Promise<WaResult> {
+  if (typeof payload.to === 'string') payload = { ...payload, to: waNumber(payload.to) };
   const token = Deno.env.get('WA_TOKEN');
   const phoneId = Deno.env.get('WA_PHONE_NUMBER_ID');
   if (!token || !phoneId) {
@@ -89,7 +102,14 @@ export async function sendTemplateLogged(
   extra: { order_id?: string; broadcast_id?: number; author?: string } = {},
 ) {
   const r = await sendTemplate(contact.phone, name, lang, params);
+  // Meta charges marketing templates always, and utility templates outside the 24-hour window.
+  let billable = TEMPLATES[name].category === 'MARKETING';
+  if (!billable) {
+    const { data: c } = await supabase.from('contacts').select('last_inbound_at').eq('id', contact.id).maybeSingle();
+    billable = !windowOpen(c?.last_inbound_at);
+  }
   await supabase.from('wa_messages').insert({
+    billable: !!r.id && billable,
     contact_id: contact.id,
     direction: 'out',
     author: extra.author ?? 'system',
@@ -129,6 +149,70 @@ export async function sendTextLogged(
   return r;
 }
 
+/**
+ * A copy for the owner (app_settings.team_copy_whatsapp, e.g. 96170606980) of a chat message or a
+ * new order. Free text while her 24-hour window is open (she wrote to 76 in the last day), otherwise
+ * the saree3_team_copy template. Not logged in wa_messages, so it never mixes into her own test chats.
+ */
+export async function copyToTeam(supabase: SupabaseClient, title: string, details: string, media?: { mediaId: string }) {
+  const { data: s } = await supabase.from('app_settings').select('team_copy_whatsapp').eq('id', 1).maybeSingle();
+  const to = String(s?.team_copy_whatsapp ?? '').replace(/\D/g, '');
+  if (to.length < 8) return { skipped: 'no team number' };
+  const { data: c } = await supabase.from('contacts').select('last_inbound_at').eq('phone', to).maybeSingle();
+  const open = windowOpen(c?.last_inbound_at);
+  // A photo, video or voice note: the file itself too (free messages only, templates can't carry it).
+  if (open && media?.mediaId) {
+    const m = await forwardMedia(to, media.mediaId, `${title}\n${details}`.slice(0, 1000));
+    if (!m.error) return m;
+    console.error(`team copy media to ${to} failed: ${m.error}`);
+  }
+  const r = open
+    ? await sendText(to, `${title}\n${details}`.slice(0, 4000))
+    : await sendTemplate(to, 'saree3_team_copy', 'ar', [title, details]);
+  if (r.error) console.error(`team copy to ${to} failed: ${r.error}`);
+  return r;
+}
+
+/**
+ * Sends someone a file another person sent to 76: download it from Meta, upload it again on our
+ * number (a received media id can't be sent on), then send it (with a caption for photos and videos).
+ */
+export async function forwardMedia(to: string, mediaId: string, caption: string): Promise<WaResult> {
+  const media = await downloadMedia(mediaId);
+  if (!media.bytes) return { error: media.error ?? 'download failed' };
+  const token = Deno.env.get('WA_TOKEN');
+  const phoneId = Deno.env.get('WA_PHONE_NUMBER_ID');
+  if (!token || !phoneId) return { error: 'WhatsApp is not configured' };
+  const mime = (media.mime ?? 'image/jpeg').split(';')[0].trim();
+  const kind = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : 'document';
+  try {
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', mime);
+    form.append('file', new Blob([media.bytes], { type: mime }), `file.${mime.split('/')[1] ?? 'bin'}`);
+    const up = await fetch(`${graph()}/${phoneId}/media`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form, signal: AbortSignal.timeout(30_000),
+    });
+    const u = await up.json().catch(() => ({}));
+    if (!up.ok || !u?.id) return { error: u?.error?.message ?? `upload HTTP ${up.status}` };
+    const body: Record<string, unknown> = { id: u.id };
+    if (kind === 'image' || kind === 'video' || kind === 'document') body.caption = caption.slice(0, 1000);
+    const sent = await post({ to, type: kind, [kind]: body });
+    // Audio can't carry a caption: send the text after it.
+    if (!sent.error && kind === 'audio') await sendText(to, caption);
+    return sent;
+  } catch (e) {
+    return { error: String(e) };
+  }
+}
+
+/** True when this WhatsApp number is the owner's copy number (her own messages aren't copied back). */
+export async function isTeamCopyNumber(supabase: SupabaseClient, phone: string) {
+  const { data: s } = await supabase.from('app_settings').select('team_copy_whatsapp').eq('id', 1).maybeSingle();
+  const to = String(s?.team_copy_whatsapp ?? '').replace(/\D/g, '');
+  return !!to && to.slice(-8) === phone.replace(/\D/g, '').slice(-8);
+}
+
 /** X-Hub-Signature-256 = "sha256=" + HMAC-SHA256(raw body, app secret). */
 export async function validSignature(raw: string, header: string | null) {
   const secret = Deno.env.get('WA_APP_SECRET');
@@ -151,10 +235,10 @@ export async function downloadMedia(mediaId: string): Promise<{ bytes?: ArrayBuf
   const token = Deno.env.get('WA_TOKEN');
   if (!token) return { error: 'WhatsApp is not configured (WA_TOKEN)' };
   try {
-    const meta = await fetch(`${graph()}/${mediaId}`, { headers: { Authorization: `Bearer ${token}` } });
+    const meta = await fetch(`${graph()}/${mediaId}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
     const info = await meta.json().catch(() => ({}));
     if (!meta.ok || !info?.url) return { error: info?.error?.message ?? `media HTTP ${meta.status}` };
-    const file = await fetch(info.url, { headers: { Authorization: `Bearer ${token}` } });
+    const file = await fetch(info.url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
     if (!file.ok) return { error: `media download HTTP ${file.status}` };
     return { bytes: await file.arrayBuffer(), mime: String(info.mime_type ?? 'audio/ogg') };
   } catch (e) {
@@ -182,4 +266,37 @@ export async function sendContactCardLogged(
     body: `📇 ${card.name} +${card.phone}`, wa_message_id: r.id ?? null, status: r.id ? 'sent' : 'failed', error: r.error ?? null,
   });
   return r;
+}
+
+/** Accounts (with the app installed on a phone) that belong to this WhatsApp number. */
+export async function appUsersForPhone(supabase: SupabaseClient, phone: string | null | undefined): Promise<string[]> {
+  const digits = String(phone ?? '').replace(/\D/g, '');
+  if (digits.length < 8) return [];
+  const { data: profiles } = await supabase.from('profiles').select('id').eq('phone_number', `+${digits}`);
+  const ids = (profiles ?? []).map((p: { id: string }) => p.id);
+  if (!ids.length) return [];
+  const { data: tokens } = await supabase.from('push_tokens').select('user_id').in('user_id', ids);
+  return [...new Set((tokens ?? []).map((t: { user_id: string }) => t.user_id))];
+}
+
+/**
+ * Free first: someone who has the SAREE3 app gets an app notification; only people without it
+ * (no account yet, or an iPhone before the iOS app) get the WhatsApp message, which Meta may charge.
+ */
+export async function appFirst(
+  supabase: SupabaseClient,
+  phone: string | null | undefined,
+  push: { title: string; body: string; data?: Record<string, unknown> },
+  whatsapp: () => Promise<{ id?: string; error?: string }>,
+): Promise<{ id?: string; error?: string; via: 'app' | 'whatsapp' }> {
+  const users = await appUsersForPhone(supabase, phone);
+  if (users.length) {
+    const { data: tokens } = await supabase.from('push_tokens').select('token').in('user_id', users);
+    const to = (tokens ?? []).map((t: { token: string }) => t.token);
+    if (to.length) {
+      await sendExpoPush(supabase, to.map((t) => ({ to: t, title: push.title, body: push.body, data: push.data, channelId: 'orders' })));
+      return { id: 'push', via: 'app' };
+    }
+  }
+  return { ...(await whatsapp()), via: 'whatsapp' };
 }

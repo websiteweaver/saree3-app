@@ -1,0 +1,72 @@
+import { useCallback, useEffect, useState } from 'react';
+import { ScrollView, Switch, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Button, Card, Chip, Field, Row } from '@/components/ui';
+import { getOffers, offerDaysLabel, WEEKDAYS, weekdayName, type RestaurantOffer } from '@/lib/offers';
+import { useMyRestaurants } from '@/lib/restaurantApp';
+import { supabase } from '@/lib/supabase';
+import { useAuth } from '@/providers/AuthProvider';
+import { useI18n } from '@/providers/LanguageProvider';
+
+const iso = (d: Date) => d.toISOString().slice(0, 10);
+
+export default function RestaurantOffers() {
+  const { lang } = useI18n();
+  const { session } = useAuth();
+  const { places } = useMyRestaurants(session?.user.id);
+  const place = places[0];
+  const [offers, setOffers] = useState<RestaurantOffer[]>([]);
+  const [pct, setPct] = useState('25');
+  const [days, setDays] = useState<number[]>([1, 2, 3, 4]);
+  const [from, setFrom] = useState(iso(new Date()));
+  const [to, setTo] = useState(iso(new Date(Date.now() + 30 * 864e5)));
+  const [category, setCategory] = useState('');
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => { if (place) setOffers(await getOffers(place.id)); }, [place?.id]);
+  useEffect(() => { load(); }, [load]);
+
+  const add = async () => {
+    setError('');
+    const { error: e } = await supabase.from('menu_offers').insert({
+      restaurant_id: place!.id, pct: Number(pct), days, starts_on: from, ends_on: to || null,
+      applies_to: category.trim() ? 'CATEGORY' : 'ALL', category: category.trim() || null,
+    });
+    if (e) setError(e.message); else load();
+  };
+
+  return (
+    <SafeAreaView edges={['top']} className="flex-1 bg-cream">
+      <ScrollView contentContainerClassName="gap-3 p-4 pb-24">
+        <Text className="text-2xl font-black text-navy">🔥 العروض</Text>
+        <Card>
+          <Field label="نسبة الخصم %" value={pct} onChangeText={setPct} keyboardType="number-pad" />
+          <Text className="mb-2 font-bold text-navy">الأيام</Text>
+          <Row className="mb-3 flex-wrap gap-2">
+            {WEEKDAYS.map((d) => (
+              <Chip key={d} label={weekdayName(d, lang)} active={days.includes(d)}
+                onPress={() => setDays((x) => (x.includes(d) ? x.filter((y) => y !== d) : [...x, d]))} />
+            ))}
+          </Row>
+          <Field label="من (YYYY-MM-DD)" value={from} onChangeText={setFrom} />
+          <Field label="لـ (YYYY-MM-DD)" value={to} onChangeText={setTo} />
+          <Field label="قسم واحد بس؟ (اتركيه فاضي = كل المنيو)" value={category} onChangeText={setCategory} placeholder="Pizza" />
+          <Button title="➕ زيد العرض" onPress={add} disabled={!place || !(Number(pct) >= 1 && Number(pct) <= 90)} />
+          {error ? <Text className="mt-2 text-danger">{error}</Text> : null}
+        </Card>
+        {offers.map((o) => (
+          <Card key={o.id}>
+            <Row className="items-center justify-between">
+              <View className="flex-1">
+                <Text className="font-black text-navy">{o.pct}% · {offerDaysLabel(o.days, lang)}</Text>
+                <Text className="text-xs text-gray-500">{o.starts_on} → {o.ends_on ?? '∞'} · {o.applies_to === 'ALL' ? 'كل المنيو' : o.category}</Text>
+              </View>
+              <Switch value={o.is_active} onValueChange={async (v) => { await supabase.from('menu_offers').update({ is_active: v }).eq('id', o.id); load(); }} />
+            </Row>
+            <Text className="mt-2 text-xs font-bold text-danger" onPress={async () => { await supabase.from('menu_offers').delete().eq('id', o.id); load(); }}>🗑 امسح</Text>
+          </Card>
+        ))}
+      </ScrollView>
+    </SafeAreaView>
+  );
+}

@@ -1,20 +1,24 @@
 import { router, useLocalSearchParams } from 'expo-router';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { Image, Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppMap, type MapMarker } from '@/components/AppMap';
 import { OrderChat } from '@/components/OrderChat';
 import { OrderMoney } from '@/components/OrderMoney';
 import { PendingSync } from '@/components/PendingSync';
+import { ScreenLoader } from '@/components/ScreenLoader';
 import { SlideToConfirm } from '@/components/SlideToConfirm';
-import { Button, Card, Row, StatusPill, useAndroidBottomInset } from '@/components/ui';
+import { SubstitutionsForDriver } from '@/components/Substitutions';
+import { Button, Card, Field, Row, StatusPill, useAndroidBottomInset } from '@/components/ui';
+import { notify } from '@/lib/alert';
 import { openGoogleMaps, openWaze } from '@/lib/deeplinks';
 import { formatLbp } from '@/lib/format';
 import { toLatLng } from '@/lib/geo';
 import { startDriverTracking } from '@/lib/location-task';
-import { flush, queueAdvance } from '@/lib/offline-queue';
+import { flush, isNetworkish, queueAdvance } from '@/lib/offline-queue';
 import { rpcErrorKey, supabase } from '@/lib/supabase';
-import { captureProof, uploadMedia, type PickedMedia } from '@/lib/uploads';
+import { captureProof, pickProofFromGallery, recoverPendingProof, signedUrl, uploadMedia, type PickedMedia } from '@/lib/uploads';
 import { useAuth } from '@/providers/AuthProvider';
 import { useI18n } from '@/providers/LanguageProvider';
 import type { Order, OrderPeople } from '@/types/db';
@@ -26,8 +30,72 @@ export default function DriverJob() {
   const [order, setOrder] = useState<Order | null>(null);
   const [people, setPeople] = useState<OrderPeople | null>(null);
   const [proof, setProof] = useState<PickedMedia | null>(null);
+  // The customer's photo of the entrance and voice note (migration 091), as short-lived links.
+  const [hintPhotoUrl, setHintPhotoUrl] = useState<string | null>(null);
+  const [hintVoiceUrl, setHintVoiceUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    if (order?.dropoff_hint_photo) signedUrl('address-hints', order.dropoff_hint_photo).then((u) => live && setHintPhotoUrl(u));
+    if (order?.dropoff_hint_voice) signedUrl('address-hints', order.dropoff_hint_voice).then((u) => live && setHintVoiceUrl(u));
+    return () => { live = false; };
+  }, [order?.dropoff_hint_photo, order?.dropoff_hint_voice]);
+  const playHint = async () => {
+    if (!hintVoiceUrl) return;
+    try {
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+      createAudioPlayer({ uri: hintVoiceUrl }).play();
+    } catch {}
+  };
   const navBar = useAndroidBottomInset();
 
+  // The phone closed the app while the camera was open: pick the photo back up.
+  useEffect(() => {
+    recoverPendingProof().then((m) => m && setProof(m));
+  }, []);
+
+  const takeProof = async (kind: 'photo' | 'video') => {
+    const r = await captureProof(kind);
+    if (!r) return;
+    if ('media' in r) {
+      setProof(r.media);
+      return;
+    }
+    if (r.error === 'DENIED') {
+      notify(t('driver.proofDenied'), t('driver.proofDeniedBody'), [
+        { text: t('common.cancel'), style: 'cancel' },
+        { text: t('driver.openSettings'), onPress: () => Linking.openSettings() },
+      ]);
+      return;
+    }
+    notify(t('driver.proofFailed'), '', [
+      { text: t('common.cancel'), style: 'cancel' },
+      { text: t('driver.fromGallery'), onPress: async () => { const m = await pickProofFromGallery(); if (m) setProof(m); } },
+    ]);
+  };
+
+  // "Buy for me" with a maximum budget: the captain enters the real price paid at the store.
+  const [actual, setActual] = useState('');
+  const [savingPrice, setSavingPrice] = useState(false);
+  const saveActualPrice = async () => {
+    if (!order) return;
+    const amount = Number(actual.replace(/[^\d.]/g, ''));
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    setSavingPrice(true);
+    const currency = order.item_currency === 'USD' && amount < 10000 ? 'USD' : 'LBP';
+    // Above the customer's estimate: allowed, but the captain is told to confirm with them.
+    if (order.budget_lbp && amount * (currency === 'USD' ? 89500 : 1) > order.budget_lbp) notify(t('driver.actualPriceOver'));
+    const { error } = await supabase.rpc('driver_set_actual_price', { p_order: order.id, p_amount: amount, p_currency: currency });
+    setSavingPrice(false);
+    if (error) {
+      notify(t('errors.GENERIC'));
+      return;
+    }
+    setActual('');
+    notify(t('driver.actualPriceSaved'));
+    supabase.from('orders').select('*').eq('id', order.id).single().then(({ data }) => data && setOrder(data as Order));
+  };
+
+  const [reload, setReload] = useState(0);
   useEffect(() => {
     if (!id) return;
     supabase.from('orders').select('*').eq('id', id).single().then(({ data }) => setOrder(data as Order));
@@ -40,7 +108,7 @@ export default function DriverJob() {
     return () => {
       supabase.removeChannel(ch);
     };
-  }, [id]);
+  }, [id, reload]);
 
   const pickup = order ? { latitude: Number(order.pickup_lat), longitude: Number(order.pickup_lng) } : null;
   const dropoff = order ? { latitude: Number(order.dropoff_lat), longitude: Number(order.dropoff_lng) } : null;
@@ -56,7 +124,9 @@ export default function DriverJob() {
     return m;
   }, [pickup?.latitude, dropoff?.latitude, me?.latitude, me?.longitude]);
 
-  if (!order || !pickup || !dropoff || !target) return <View className="flex-1 bg-cream" />;
+  if (!order || !pickup || !dropoff || !target) {
+    return <ScreenLoader onRetry={() => setReload((n) => n + 1)} onBack={() => router.replace('/driver')} />;
+  }
 
   const isRide = order.service_type === 'URGENT';
   // Rides carry a person, not a parcel: no photos.
@@ -76,8 +146,8 @@ export default function DriverJob() {
   const finish = async () => {
     setProof(null);
     if (step?.key === 'COMPLETED') {
-      await startDriverTracking('idle');
-      Alert.alert('🎉', t(isRide ? 'ride.jobDone' : 'driver.jobDone'));
+      startDriverTracking('idle').catch(() => {});
+      notify('🎉', t(isRide ? 'ride.jobDone' : 'driver.jobDone'));
       router.replace('/driver');
     }
   };
@@ -100,14 +170,21 @@ export default function DriverJob() {
       const message = e instanceof Error ? e.message : String(e);
       const key = rpcErrorKey(message);
       // The server answered and said no — show why, and change nothing.
-      if (key !== 'GENERIC') {
-        Alert.alert(t(`errors.${key}`));
+      if (key !== 'GENERIC' || !isNetworkish(message)) {
+        notify(t(`errors.${key}`));
         return;
       }
       // No answer at all: keep the step on the phone and send it when the
-      // signal is back. The captain carries on either way.
+      // signal is back. The captain carries on to the next step meanwhile.
       await queueAdvance(order.id, step.key, needed);
-      Alert.alert(t('driver.sync.saved'), t('driver.sync.body'));
+      const now = new Date().toISOString();
+      setOrder((o) =>
+        !o ? o
+          : step.key === 'ARRIVED' ? { ...o, arrived_at: o.arrived_at ?? now }
+          : step.key === 'PICKED_UP' ? { ...o, status: 'PICKED_UP', picked_up_at: now, arrived_at: o.arrived_at ?? now }
+          : o,
+      );
+      notify(t('driver.sync.saved'), t('driver.sync.body'));
       await finish();
       flush();
     }
@@ -151,6 +228,12 @@ export default function DriverJob() {
           {order.store_name ? <Text className="font-bold text-navy">🛍️ {order.store_name}</Text> : null}
           <OrderMoney order={order} />
           {order.package_notes && order.package_notes !== '🏍️' ? <Text className="text-navy">📝 {order.package_notes}</Text> : null}
+          {hintPhotoUrl ? <Image source={{ uri: hintPhotoUrl }} style={{ width: '100%', height: 200, borderRadius: 12 }} resizeMode="cover" /> : null}
+          {hintVoiceUrl ? (
+            <Pressable onPress={playHint} className="self-start rounded-full bg-brand px-4 py-2" accessibilityRole="button">
+              <Text className="font-bold text-navy-deep">▶️ {t('hints.play')}</Text>
+            </Pressable>
+          ) : null}
           {order.service_type === 'STORE_ORDER' && order.item_price_lbp > 0 ? (
             <Text className="font-bold text-danger">{t('driver.payStore')}: {formatLbp(order.item_price_lbp, lang)}</Text>
           ) : null}
@@ -159,6 +242,15 @@ export default function DriverJob() {
           </Text>
           <Text className="text-success">{t('driver.payout')}: {formatLbp(order.driver_payout_lbp, lang)}</Text>
         </Card>
+
+        {order.is_budget && order.payment_method === 'CASH' && (order.status === 'ASSIGNED' || order.status === 'PICKED_UP') ? (
+          <Card className="gap-2">
+            <Text className="text-base font-bold text-navy">🧾 {t('driver.actualPrice')}</Text>
+            <Text className="text-xs text-gray-500">{t('driver.actualPriceHint', { max: formatLbp(order.budget_lbp ?? 0, lang) })}</Text>
+            <Field value={actual} onChangeText={setActual} keyboardType="decimal-pad" placeholder={order.item_currency === 'USD' ? '$' : 'ل.ل'} className="mb-0" />
+            <Button title={t('driver.actualPriceSave')} onPress={saveActualPrice} loading={savingPrice} />
+          </Card>
+        ) : null}
 
         <Card>
           <Text className="text-xs font-semibold text-gray-400">
@@ -169,6 +261,8 @@ export default function DriverJob() {
           </Text>
         </Card>
 
+        <SubstitutionsForDriver order={order} />
+
         <OrderChat orderId={order.id} mode="driver" active={order.status === 'ASSIGNED' || order.status === 'PICKED_UP'} />
 
         {proofStep && needsProof ? (
@@ -177,12 +271,24 @@ export default function DriverJob() {
               📸 {step?.key === 'PICKED_UP' ? t('driver.proofPickup') : t('driver.proofDropoff')}
             </Text>
             {proof ? (
-              <Text className="font-semibold text-success">{t('driver.proofTaken')}</Text>
-            ) : (
-              <Row className="gap-2">
-                <Button title={`📷 ${t('driver.takePhoto')}`} variant="outline" className="flex-1" onPress={async () => setProof(await captureProof('photo'))} />
-                <Button title={`🎥 ${t('driver.takeVideo')}`} variant="outline" className="flex-1" onPress={async () => setProof(await captureProof('video'))} />
+              <Row className="items-center justify-between">
+                <Text className="font-semibold text-success">{t('driver.proofTaken')}</Text>
+                <Pressable onPress={() => setProof(null)} hitSlop={8}>
+                  <Text className="font-bold text-gray-500">↺ {t('driver.retake')}</Text>
+                </Pressable>
               </Row>
+            ) : (
+              <View className="gap-2">
+                <Row className="gap-2">
+                  <Button title={`📷 ${t('driver.takePhoto')}`} variant="outline" className="flex-1" onPress={() => takeProof('photo')} />
+                  <Button title={`🎥 ${t('driver.takeVideo')}`} variant="outline" className="flex-1" onPress={() => takeProof('video')} />
+                </Row>
+                <Button
+                  title={`🖼️ ${t('driver.fromGallery')}`}
+                  variant="ghost"
+                  onPress={async () => { const m = await pickProofFromGallery(); if (m) setProof(m); }}
+                />
+              </View>
             )}
           </Card>
         ) : null}

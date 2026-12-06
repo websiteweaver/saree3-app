@@ -9,7 +9,7 @@ import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 
 const BUCKET = 'assistant-audio';
 
-async function synthesize(text: string, lang: 'ar' | 'en', model: string): Promise<{ bytes?: ArrayBuffer; error?: string }> {
+async function synthesize(text: string, lang: 'ar' | 'en' | 'fr', model: string): Promise<{ bytes?: ArrayBuffer; error?: string }> {
   const key = Deno.env.get('OPENAI_API_KEY');
   if (!key) return { error: 'no OPENAI_API_KEY' };
   const body: Record<string, unknown> = {
@@ -22,7 +22,9 @@ async function synthesize(text: string, lang: 'ar' | 'en', model: string): Promi
     body.instructions =
       lang === 'ar'
         ? 'Speak naturally and warmly, like a friendly young Lebanese customer-service agent. Clear Levantine Arabic pronunciation, normal speed, calm and upbeat.'
-        : 'Speak naturally and warmly, like a friendly customer-service agent. Normal speed, calm and upbeat.';
+        : lang === 'fr'
+          ? 'Speak natural French warmly, like a friendly customer-service agent. Normal speed, calm and upbeat.'
+          : 'Speak naturally and warmly, like a friendly customer-service agent. Normal speed, calm and upbeat.';
   }
   const res = await fetch('https://api.openai.com/v1/audio/speech', {
     method: 'POST',
@@ -34,7 +36,7 @@ async function synthesize(text: string, lang: 'ar' | 'en', model: string): Promi
 }
 
 /** Returns a short-lived link to the spoken reply, or null if speech isn't available. */
-export async function speakToUrl(admin: SupabaseClient, userId: string, text: string, lang: 'ar' | 'en'): Promise<string | null> {
+export async function speakToUrl(admin: SupabaseClient, userId: string, text: string, lang: 'ar' | 'en' | 'fr'): Promise<string | null> {
   const preferred = Deno.env.get('OPENAI_TTS_MODEL') ?? 'gpt-4o-mini-tts';
   let out = await synthesize(text, lang, preferred);
   if (!out.bytes && preferred !== 'tts-1') {

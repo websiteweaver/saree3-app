@@ -16,6 +16,7 @@ export default function AdminPromos() {
   const [maxUses, setMaxUses] = useState('');
   const [validUntil, setValidUntil] = useState('');
   const [description, setDescription] = useState('');
+  const [announce, setAnnounce] = useState(false);
 
   const load = useCallback(async () => {
     const { data } = await supabase.from('promo_codes').select('*').order('created_at', { ascending: false });
@@ -31,9 +32,10 @@ export default function AdminPromos() {
       max_uses: maxUses ? Number(maxUses) : null,
       valid_until: validUntil ? new Date(validUntil).toISOString() : null,
       description: description || null,
+      announce,
     });
     if (error && typeof window !== 'undefined') window.alert(error.message);
-    setCode(''); setValue(''); setMaxUses(''); setValidUntil(''); setDescription('');
+    setCode(''); setValue(''); setMaxUses(''); setValidUntil(''); setDescription(''); setAnnounce(false);
     load();
   };
 
@@ -53,6 +55,13 @@ export default function AdminPromos() {
           <Row className="mb-3 gap-2">
             <Chip label="%" active={type === 'PERCENT'} onPress={() => setType('PERCENT')} />
             <Chip label="LBP" active={type === 'FIXED'} onPress={() => setType('FIXED')} />
+          </Row>
+          <Row className="mb-3 items-center justify-between gap-3">
+            <View className="flex-1">
+              <Text className="font-semibold text-navy">{t('admin.promoAnnounce')}</Text>
+              <Text className="text-xs text-gray-500">{t('admin.promoAnnounceHint')}</Text>
+            </View>
+            <Switch value={announce} onValueChange={setAnnounce} />
           </Row>
           <Button title={t('common.save')} onPress={create} disabled={!code || !value} />
         </Card>

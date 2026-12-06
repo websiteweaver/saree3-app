@@ -40,7 +40,7 @@ export default function MerchantStatementScreen() {
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  const label = month.toLocaleDateString(lang === 'ar' ? 'ar-LB' : 'en-LB', { month: 'long', year: 'numeric' });
+  const label = month.toLocaleDateString(lang === 'ar' ? 'ar-LB' : lang === 'fr' ? 'fr-LB' : 'en-LB', { month: 'long', year: 'numeric' });
   const balance = Number(st?.balance_lbp ?? 0);
 
   const share = () => {

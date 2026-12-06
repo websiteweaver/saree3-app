@@ -203,7 +203,7 @@ log('book same quote twice (fail)', await as(null,'service_role',`select id from
 const wq2 = await as(null,'service_role',`select id, delivery_fee_lbp, dropoff_region from public.wa_quote(${cid}, '${G}', 'URGENT', '{"pin_message_id": ${pin}}', '{"zone_id":"jounieh"}')`);
 log('wa ride quote to jounieh (area only)', wq2);
 log('book outside Beirut without pin (fail PIN_REQUIRED)', await as(null,'service_role',`select id from public.wa_book(${cid}, ${wq2[0]?.id}, '{}')`));
-const pin2 = (await db.query(`insert into public.wa_messages (contact_id, direction, kind, body, lat, lng) values (${cid},'in','location','📍',33.9800,35.6170) returning id`)).rows[0].id;
+const pin2 = (await db.query(`insert into public.wa_messages (contact_id, direction, kind, body, lat, lng) values (${cid},'in','location','📍',33.9140,35.5900) returning id`)).rows[0].id; // Antelias (Greater Beirut)
 const wq3 = await as(null,'service_role',`select id, delivery_fee_lbp from public.wa_quote(${cid}, '${G}', 'URGENT', '{"pin_message_id": ${pin}}', '{"pin_message_id": ${pin2}}')`);
 const wr = await as(null,'service_role',`select service_type, recipient_name, item_price_lbp, payment_method, payer_wallet_phone, booked_via from public.wa_book(${cid}, ${wq3[0]?.id}, '{"payment_method":"WHISH"}')`);
 log('wa ride booked with pins, Whish from the WhatsApp number', [wq3, wr]);
@@ -297,3 +297,216 @@ log('blocking a captain recorded', await as(A,'authenticated',
   `select action, reason, before->>'is_blocked' was, after->>'is_blocked' now from public.admin_audit where entity='drivers' order by id desc limit 1`));
 log('a customer cannot read the audit trail (expect [])', await as(N,'authenticated',`select id from public.admin_audit`));
 log('a customer cannot write into it (fail)', await as(N,'authenticated',`insert into public.admin_audit (action, entity, entity_id) values ('FAKE','orders','x')`));
+
+// ---- points ----
+log('points earned on delivered orders', await as(X,'authenticated',`select public.my_points() pts, (select sum(points_earned)::int from public.orders where client_id='${X}') earned`));
+log('a client cannot give himself points (fail)', await as(X,'authenticated',`insert into public.points_ledger (client_id, points, reason) values ('${X}', 1000, 'ADJUST')`));
+await as(A,'authenticated',`insert into public.points_ledger (client_id, points, reason, note) values ('${X}', 250, 'ADJUST', 'welcome')`);
+const op = await as(X,'authenticated', order(X, ',use_points', ',true').replace('returning id, status, scheduled_for', 'returning id, delivery_fee_lbp, discount_lbp, discount_reason, points_used, total_lbp'));
+log('use points: $2 off a $3 fee, 200 points spent', op);
+log('balance after', await as(X,'authenticated',`select public.my_points() pts`));
+log('cancel gives the points back', await as(X,'authenticated',`select status from public.cancel_order('${op[0].id}','CHANGED_MIND')`));
+log('balance after cancel', await as(X,'authenticated',`select public.my_points() pts`));
+log('not using points = no discount', await as(X,'authenticated', order(X).replace('returning id, status, scheduled_for','returning discount_lbp, points_used')));
+
+// ---- favourites ----
+const R = (await db.query(`insert into public.restaurants (name, name_ar, slug, lat, lng) values ('Test Grill','تست','test-grill',33.89,35.49) returning id`)).rows[0].id;
+log('favourite a restaurant', await as(X,'authenticated',`insert into public.favorites (restaurant_id) values ('${R}') returning client_id = '${X}' mine`));
+log('twice (fail)', await as(X,'authenticated',`insert into public.favorites (restaurant_id) values ('${R}')`));
+log("others can't see it (expect [])", await as(C,'authenticated',`select id from public.favorites`));
+
+// ---- item swaps ----
+await as(A,'authenticated',`select is_blocked from public.admin_set_driver('${D}', null, false, null, 'back to work')`);
+await db.query(`update public.orders set status='COMPLETED' where driver_id='${D}' and status in ('ASSIGNED','PICKED_UP')`);
+await db.query(`update public.drivers set is_online=true, is_blocked=false where id='${D}'`);
+const sOrd = await as(X,'authenticated',`insert into public.orders (service_type,pickup_address,pickup_lat,pickup_lng,dropoff_address,dropoff_lat,dropoff_lng,package_notes,store_name,recipient_name,recipient_phone,item_price_amount,item_currency,payment_method,restaurant_id,cart_items,if_unavailable)
+  values ('STORE_ORDER','Test Grill',33.8959,35.4823,'Achrafieh',33.8880,35.5200,'2× برغر','Test Grill','Rami','70123456',1000000,'LBP','CASH','${R}','[{"id":"x","qty":2,"name":"برغر","price_lbp":500000}]','CALL') returning id, item_price_lbp, total_lbp`);
+log('store order from the cart', sOrd);
+const sid = sOrd[0].id;
+await as(null,'service_role',`insert into public.order_offers (order_id, driver_id) values ('${sid}','${D}')`);
+log('captain accepts', await as(D,'authenticated',`select status from public.accept_order('${sid}')`));
+log('a stranger cannot propose (fail)', await as(C,'authenticated',`select id from public.propose_substitution('${sid}','برغر',500000,'تشيز برغر',600000,'LBP')`));
+const sw = await as(D,'authenticated',`select id, status, auto from public.propose_substitution('${sid}','برغر',500000,'تشيز برغر',600000,'LBP')`);
+log('captain proposes a swap (pending: customer said call me)', sw);
+log('captain cannot answer for the customer (fail)', await as(D,'authenticated',`select status from public.answer_substitution(${sw[0].id}, true)`));
+log('customer accepts', await as(X,'authenticated',`select status from public.answer_substitution(${sw[0].id}, true)`));
+log('price and notes follow (+100,000)', await as(X,'authenticated',`select item_price_lbp, total_lbp, package_notes from public.orders where id='${sid}'`));
+const sw2 = await as(D,'authenticated',`select id from public.propose_substitution('${sid}','برغر',500000,null,0,'LBP')`);
+log('customer removes the other one', await as(X,'authenticated',`select status from public.answer_substitution(${sw2[0].id}, false)`));
+log('price after removal', await as(X,'authenticated',`select item_price_lbp from public.orders where id='${sid}'`));
+log('swap notifications', (await db.query(`select count(*)::int n from net.calls where body::text like '%SWAP%'`)).rows);
+
+// ---- order received / almost there ----
+log('order placed → "we got your order"', (await db.query(`select count(*)::int n from net.calls where body::text like '%"${sid}"%' and body::text like '%PLACED%'`)).rows);
+await db.query(`update public.orders set status='PICKED_UP', picked_up_at=now() where id='${sid}'`);
+log('picked up', await as(X,'authenticated',`select status, near_notified_at from public.orders where id='${sid}'`));
+await as(D,'authenticated',`update public.drivers set current_lat=33.9100, current_lng=35.5000 where id='${D}'`);
+log('captain still far → no "almost there"', (await db.query(`select near_notified_at from public.orders where id='${sid}'`)).rows);
+await as(D,'authenticated',`update public.drivers set current_lat=33.8890, current_lng=35.5190 where id='${D}'`);
+log('captain 150 m away → almost there once', (await db.query(`select near_notified_at is not null near from public.orders where id='${sid}'`)).rows);
+await as(D,'authenticated',`update public.drivers set current_lat=33.8882, current_lng=35.5198 where id='${D}'`);
+log('NEAR calls (expect 1)', (await db.query(`select count(*)::int n from net.calls where body::text like '%"${sid}"%' and body::text like '%NEAR%'`)).rows);
+
+// ---- daily dishes (Sitt El Habayeb) ----
+const sh = (await db.query(`select id from public.restaurants where slug='sitt-el-habayeb'`)).rows[0].id;
+const seen = async () => (await as(X,'authenticated',`select count(*)::int n from public.menu_items where restaurant_id='${sh}'`));
+const tue = (await db.query(`select (public.beirut_today() = date '2026-10-27') t`)).rows[0].t;
+log('today is Tuesday 27 Oct → Tuesday\'s 10 dishes, Wednesday\'s hidden', tue ? await seen() : 'skipped (not 27 Oct)');
+await db.query(`update public.menu_items set available_on = public.beirut_today(), next_available_on = null where restaurant_id='${sh}' and name in ('رز باللحمة','هندبة')`);
+await db.query(`update public.menu_items set available_on = null, next_available_on = null where restaurant_id='${sh}' and name not in ('رز باللحمة','هندبة')`);
+log('only today\'s 2 dishes (expect 2)', await seen());
+await db.query(`update public.menu_items set next_available_on = public.beirut_today() where restaurant_id='${sh}' and name = 'مغربية'`);
+log('a dish sent ahead as tomorrow\'s shows when its day comes (expect 3)', await seen());
+await db.query(`update public.menu_items set available_on = public.beirut_today() - 1 where restaurant_id='${sh}' and name='رز باللحمة'`);
+log('yesterday\'s dish is hidden (expect 2)', await seen());
+const chik = (await db.query(`select id from public.menu_items where restaurant_id='${sh}' and name='رز باللحمة'`)).rows[0].id;
+log('customer cannot switch a dish on (fail)', await as(X,'authenticated',`select public.set_dish_today('${chik}', true)`));
+log('admin switches it back on today', await as(A,'authenticated',`select public.set_dish_today('${chik}', true) = public.beirut_today() ok`));
+log('back on the menu (expect 3)', await seen());
+const mog = (await db.query(`select id from public.menu_items where restaurant_id='${sh}' and name='مغربية'`)).rows[0].id;
+await as(A,'authenticated',`select public.set_dish_today('${mog}', false)`);
+log('admin switch off also removes a dish sent ahead (expect 2)', await seen());
+log('the same dish can\'t be added twice, however written (fail)', await db.query(`insert into public.menu_items (restaurant_id, category, name, price_lbp, daily) values ('${sh}', 'x', 'رز  باللحمه', 1, true)`).then(()=>'inserted!').catch(e=>e.message.slice(0,60)));
+log('found by the menu reader', (await db.query(`select public.find_daily_dish('${sh}', 'رز باللحمة') is not null found`)).rows);
+log('address saved', (await db.query(`select address from public.restaurants where id='${sh}'`)).rows);
+log('phones: Lebanese and international', (await db.query(`select public.normalize_lb_phone('70 123 456') a, public.normalize_lb_phone('03123456') b, public.normalize_lb_phone('+96170123456') c, public.normalize_lb_phone('+33 6 12 34 56 78') d, public.normalize_lb_phone('00971501234567') e, public.normalize_lb_phone('96181865658') f`)).rows);
+log('restaurant WhatsApp stays private (expect [])', await as(X,'authenticated',`select * from public.restaurant_private`));
+
+// ---- first-order offer (Layla's Bite: 20% off the food) ----
+const lb = (await db.query(`select id, first_order_off_pct from public.restaurants where slug='laylas-bite'`)).rows[0];
+log('Layla\'s Bite offer (expect 20)', [{ pct: lb.first_order_off_pct }]);
+log('customer sees the offer (expect 20)', await as(X,'authenticated',`select public.my_first_order_offer('${lb.id}') pct`));
+const lbOrder = (body) => as(X,'authenticated',`insert into public.orders (service_type,pickup_address,pickup_lat,pickup_lng,dropoff_address,dropoff_lat,dropoff_lng,package_notes,store_name,recipient_name,recipient_phone,item_price_amount,item_currency,payment_method,restaurant_id,cart_items)
+  values ('STORE_ORDER','Layla''s Bite',33.8879,35.5362,'Achrafieh',33.8880,35.5200,'2× فرّوج','Layla''s Bite','Rami','70123456',${body},'LBP','CASH','${lb.id}','[]') returning id, item_price_amount, item_price_lbp, food_discount_lbp, delivery_fee_lbp, discount_lbp, total_lbp, driver_payout_lbp`);
+const f1 = await lbOrder(1000000);
+log('first order: food 1,000,000 → 800,000 (discount 200,000)', f1);
+log('total = food + delivery', [{ ok: Number(f1[0].total_lbp) === Number(f1[0].item_price_lbp) + Number(f1[0].delivery_fee_lbp) - Number(f1[0].discount_lbp) }]);
+log('no offer any more (expect 0)', await as(X,'authenticated',`select public.my_first_order_offer('${lb.id}') pct`));
+const f2 = await lbOrder(1000000);
+log('second order: full price (expect 1,000,000 / 0)', f2.map(({ item_price_lbp, food_discount_lbp }) => ({ item_price_lbp, food_discount_lbp })));
+await db.query(`update public.orders set status='CANCELLED' where id in ('${f1[0].id}','${f2[0].id}')`);
+log('both cancelled → offer back (expect 20)', await as(X,'authenticated',`select public.my_first_order_offer('${lb.id}') pct`));
+log('other restaurants: no offer (expect 0)', await as(X,'authenticated',`select public.my_first_order_offer('${R}') pct`));
+log('a customer can\'t read another\'s eligibility (fail)', await as(X,'authenticated',`select public.first_order_offer_pct('${C}', '${lb.id}')`));
+
+// ---- restaurant extra WhatsApp numbers ----
+log('Sitt El Habayeb owner number saved (expect {96181925120})', (await db.query(`select rp.other_whatsapp from public.restaurant_private rp join public.restaurants r on r.id = rp.restaurant_id where r.slug='sitt-el-habayeb'`)).rows);
+
+// ---- restaurant app: accept / reject / ready ----
+const lbRid = (await db.query(`select id from public.restaurants where slug='laylas-bite'`)).rows[0].id;
+const OW='0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a';
+await db.exec(`insert into auth.users (id, phone) values ('${OW}','96170000077')`);
+await db.query(`update public.profiles set email='owner@laylas.test' where id='${OW}'`);
+log('a customer cannot link staff (fail)', await as(X,'authenticated',`select public.admin_link_restaurant_staff('${lbRid}', 'owner@laylas.test')`));
+log('admin links the owner by email', await as(A,'authenticated',`select public.admin_link_restaurant_staff('${lbRid}', 'owner@laylas.test')->>'profile_id' = '${OW}' ok`));
+log('owner sees their restaurant', await as(OW,'authenticated',`select slug from public.my_restaurants()`));
+const rDisp = async () => (await db.query(`select count(*)::int n from net.calls where url like '%dispatch-order'`)).rows[0].n;
+const rd0 = await rDisp();
+const rOrder = async () => as(X,'authenticated',`insert into public.orders (service_type,pickup_address,pickup_lat,pickup_lng,dropoff_address,dropoff_lat,dropoff_lng,package_notes,store_name,recipient_name,recipient_phone,item_price_amount,item_currency,payment_method,restaurant_id,cart_items)
+  values ('STORE_ORDER','Layla''s Bite',33.8879,35.5362,'Achrafieh',33.8880,35.5200,'1× فرّوج','Layla''s Bite','Rami','70123456',500000,'LBP','CASH','${lbRid}','[]') returning id, status, restaurant_status`);
+const ro1 = await rOrder();
+log('new order waits for the restaurant (expect PENDING / WAITING)', ro1.map(({ status, restaurant_status }) => ({ status, restaurant_status })));
+log('captains not offered it yet (expect 0)', [{ n: (await rDisp()) - rd0 }]);
+log('owner sees the order', await as(OW,'authenticated',`select count(*)::int n from public.orders where id='${ro1[0].id}'`));
+log('another customer cannot answer (fail)', await as(X,'authenticated',`select public.restaurant_answer('${ro1[0].id}', true, 20)`));
+log('owner accepts, 20 min', await as(OW,'authenticated',`select restaurant_status, prep_minutes from public.restaurant_answer('${ro1[0].id}', true, 20)`));
+log('now captains are offered it (expect 1)', [{ n: (await rDisp()) - rd0 }]);
+log('accept notification', (await db.query(`select count(*)::int n from net.calls where body::text like '%R_ACCEPTED%' and body::text like '%${ro1[0].id}%'`)).rows);
+log('answer twice (fail)', await as(OW,'authenticated',`select public.restaurant_answer('${ro1[0].id}', false, null, 'x')`));
+log('owner marks it ready', await as(OW,'authenticated',`select restaurant_status from public.restaurant_mark_ready('${ro1[0].id}')`));
+log('ready notification', (await db.query(`select count(*)::int n from net.calls where body::text like '%R_READY%'`)).rows);
+const ro2 = await rOrder();
+log('owner rejects the next one', await as(OW,'authenticated',`select status, restaurant_status, cancel_reason, cancel_note from public.restaurant_answer('${ro2[0].id}', false, null, 'خلص الفرّوج')`));
+const rItem = (await db.query(`select id from public.menu_items where restaurant_id='${lbRid}' limit 1`)).rows[0].id;
+log('owner marks a dish sold out', await as(OW,'authenticated',`select is_available from public.restaurant_set_dish('${rItem}', false, null)`));
+log('owner closes the kitchen', await as(OW,'authenticated',`select public.restaurant_set_open('${lbRid}', false) open`));
+log('ordering from a closed kitchen (fail RESTAURANT_CLOSED)', await rOrder());
+await as(OW,'authenticated',`select public.restaurant_set_open('${lbRid}', true)`);
+log('restaurants without an app account still dispatch right away', await as(X,'authenticated',`insert into public.orders (service_type,pickup_address,pickup_lat,pickup_lng,dropoff_address,dropoff_lat,dropoff_lng,package_notes,store_name,recipient_name,recipient_phone,item_price_amount,item_currency,payment_method,restaurant_id,cart_items)
+  values ('STORE_ORDER','Test Grill',33.8959,35.4823,'Achrafieh',33.8880,35.5200,'x','Test Grill','Rami','70123456',100000,'LBP','CASH','${R}','[]') returning restaurant_status`));
+
+// ---- First order free + automatic announcements ----
+const NEWC='0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b';
+await db.exec(`insert into auth.users (id, phone) values ('${NEWC}','96170000088')`);
+log('new customer: first order free (expect FIRST_ORDER_FREE, discount = fee)', await as(NEWC,'authenticated',`select discount_reason, discount_lbp = delivery_fee_lbp as all_free from public.quote_order('PICKUP_DROPOFF',33.8959,35.4823,33.8550,35.5400)`));
+await db.exec(`update public.app_settings set first_order_free = false where id = 1`);
+log('switched off (expect no FIRST_ORDER_FREE)', await as(NEWC,'authenticated',`select discount_reason from public.quote_order('PICKUP_DROPOFF',33.8959,35.4823,33.8550,35.5400)`));
+await db.exec(`update public.app_settings set first_order_free = true where id = 1`);
+log('customer with orders: not first-order free', await as(X,'authenticated',`select coalesce(discount_reason,'none') r from public.quote_order('PICKUP_DROPOFF',33.8959,35.4823,33.8550,35.5400)`));
+await db.exec(`insert into public.restaurants (slug, kind, name, name_ar, is_active, sort) values ('al-samra', 'restaurant', 'Al Samra Sweets', 'حلويات السمرا', true, 50)`);
+await db.exec(`update public.restaurants set first_order_off_pct = 15 where slug = 'al-samra'`);
+log('new store + its offer queued', (await db.query(`select kind, title_ar from public.announcements order by id`)).rows);
+log('admin creates WINTER', await as(A,'authenticated',`insert into public.promo_codes (code, discount_type, discount_value, announce) values ('WINTER', 'PERCENT', 50, true) returning code, announced_at is not null as announced`));
+await as(A,'authenticated',`insert into public.promo_codes (code, discount_type, discount_value) values ('SECRET', 'PERCENT', 100)`);
+log('announced promo queued, quiet one not (expect WINTER only)', (await db.query(`select promo_code from public.announcements where promo_code is not null`)).rows);
+await db.exec(`update public.announcements set created_at = now() - interval '1 hour'`);
+const sentNow = (await db.query(`select public.send_announcements() n`)).rows[0].n;
+const bh = Number((await db.query(`select extract(hour from now() at time zone 'Asia/Beirut')::int h`)).rows[0].h);
+log(`send_announcements at ${bh}h Beirut (expect ${bh >= 10 && bh < 21 ? '3 = 1 stores + 2 offers' : '0, night'})`, [{ sent: sentNow }]);
+log('customers cannot read the queue', await as(X,'authenticated',`select count(*)::int n from public.announcements`));
+
+// ---- Partner outreach (048) ----
+log('lb_mobile (expect 96170123456, 9613123456, 96181865658, null, null)', (await db.query(`select public.lb_mobile('70 123 456') a, public.lb_mobile('03 123 456') b, public.lb_mobile('+961 81 865 658') c, public.lb_mobile('01 782 783') d, public.lb_mobile('07 754 880') e`)).rows);
+log('admin adds a lead', await as(A,'authenticated',`insert into public.partner_leads (name, kind, city, phone, wa_phone, maps_url) values ('Luxe Laundry', 'laundry', 'Beirut', '03 614 848', public.lb_mobile('03 614 848'), 'https://maps/x') returning status, wa_phone`));
+log('customers cannot see leads (expect 0)', await as(X,'authenticated',`select count(*)::int n from public.partner_leads`));
+log('customer cannot add a lead (fail)', await as(X,'authenticated',`insert into public.partner_leads (name) values ('x')`));
+log('invites per day default (expect 20)', (await db.query(`select partner_invites_per_day from public.app_settings where id = 1`)).rows);
+
+// ---- Opening hours (049) ----
+log('open_now overnight 10:00→03:00 (expect t,t,f,t,t)', (await db.query(`select
+  public.restaurant_open_now('10:00','03:00',true) = (((now() at time zone 'Asia/Beirut')::time >= '10:00') or ((now() at time zone 'Asia/Beirut')::time < '03:00')) a,
+  public.restaurant_open_now(null,null,true) b,
+  public.restaurant_open_now(null,null,false) c,
+  public.restaurant_open_now('00:00','23:59:59.999',true) d,
+  public.restaurant_open_now('09:00','09:00',true) e`)).rows);
+
+// ---- Guests (050) ----
+log('guest reads public settings (expect first_order_free, no driver_share_pct)', await as(null,'anon',`select (public.public_app_settings())->>'first_order_free' f, (public.public_app_settings())->>'driver_share_pct' d`));
+log('guest reads restaurants', await as(null,'anon',`select count(*)::int > 0 ok from public.restaurants`));
+log('customer cannot change a restaurant\'s hours (fail NOT_ALLOWED)', await as(X,'authenticated',`select public.restaurant_set_hours((select id from public.restaurants limit 1), '10:00', '03:00')`));
+log('admin sets hours (expect 10:00 → 03:00)', await as(A,'authenticated',`select public.restaurant_set_hours((select id from public.restaurants order by sort limit 1), '10:00', '03:00') ok, (select opens_at::text || ' → ' || closes_at::text from public.restaurants order by sort limit 1) h`));
+log('Beirut leads loaded (expect 66 total, mobiles ~30)', (await db.query(`select count(*)::int n, count(wa_phone)::int mobile, count(distinct city)::int cities from public.partner_leads where city = 'Beirut' and maps_url like '%ftid%'`)).rows);
+
+// ---- Restaurant self-service (052) ----
+log('owner adds a dish to his menu', await as(OW,'authenticated',`insert into public.menu_items (restaurant_id, category, name, price_lbp) values ('${lbRid}', 'Deals', 'Combo test', 900000) returning name`));
+log('owner edits his dish price', await as(OW,'authenticated',`update public.menu_items set price_lbp = 950000 where restaurant_id = '${lbRid}' and name = 'Combo test' returning price_lbp`));
+log('owner cannot touch another restaurant (expect 0 rows)', await as(OW,'authenticated',`update public.menu_items set price_lbp = 1 where restaurant_id <> '${lbRid}' returning id`));
+log('customer cannot add a dish (fail)', await as(X,'authenticated',`insert into public.menu_items (restaurant_id, category, name, price_lbp) values ('${lbRid}', 'x', 'x', 1)`));
+log('owner creates 25% Mon–Thu offer', await as(OW,'authenticated',`insert into public.menu_offers (restaurant_id, pct, days, ends_on) values ('${lbRid}', 25, '{1,2,3,4}', current_date + 30) returning pct, announced_at is not null announced`));
+const dow = Number((await db.query(`select extract(isodow from (now() at time zone 'Asia/Beirut')::date)::int d`)).rows[0].d);
+log(`dish offer today (isodow ${dow}, expect ${dow <= 4 ? 25 : 0})`, await as(X,'authenticated',`select public.dish_offer_pct((select id from public.menu_items where name = 'Combo test')) pct`));
+log('offer queued as an announcement', (await db.query(`select title_ar from public.announcements where kind = 'OFFER' order by id desc limit 1`)).rows);
+log('customer cannot create an offer (fail)', await as(X,'authenticated',`insert into public.menu_offers (restaurant_id, pct) values ('${lbRid}', 50)`));
+await as(OW,'authenticated',`insert into public.menu_offers (restaurant_id, pct, days, applies_to, category) values ('${lbRid}', 30, array[${dow}], 'CATEGORY', 'Deals')`);
+log('offer on today\'s weekday for the Deals section (expect 30)', await as(X,'authenticated',`select public.dish_offer_pct((select id from public.menu_items where name = 'Combo test')) pct`));
+log('daily-menu kitchens (053): only Sitt El Habayeb / Layla\'s Bite', (await db.query(`select slug from public.restaurants where daily_menu order by slug`)).rows);
+log('search finds dishes for guests (054)', await as(null,'anon',`select kind, count(*)::int n from public.search_dishes('combo') group by kind`));
+log('drop-off with only "Beirut" is refused (072, expect DROPOFF_ADDRESS_MISSING)', await as(X,'authenticated',`insert into public.orders (service_type,pickup_address,pickup_lat,pickup_lng,dropoff_address,dropoff_lat,dropoff_lng,item_price_amount,item_currency,recipient_name,recipient_phone,payment_method,package_notes) values ('PICKUP_DROPOFF','Shop',33.8821,35.4954,'Beirut',33.8821,35.4954,10,'USD','Adra','70999998','CASH','Box') returning id`));
+log('drop-off address "Beirut" is refused (056, expect DROPOFF_ADDRESS_MISSING)', await as(X,'authenticated',`insert into public.orders (service_type,pickup_address,pickup_lat,pickup_lng,dropoff_address,dropoff_lat,dropoff_lng,item_price_amount,item_currency,recipient_name,recipient_phone,payment_method,package_notes) values ('PICKUP_DROPOFF','Shop',33.8821,35.4954,'Beirut',33.8960,35.4800,10,'USD','Adra','70999998','CASH','Box') returning id`));
+log('order to Jounieh is refused: Beirut & suburbs only (060, expect OUT_OF_AREA)', await as(X,'authenticated',`insert into public.orders (service_type,pickup_address,pickup_lat,pickup_lng,dropoff_address,dropoff_lat,dropoff_lng,item_price_amount,item_currency,recipient_name,recipient_phone,payment_method,package_notes) values ('PICKUP_DROPOFF','Hamra',33.8959,35.4823,'Jounieh',33.9800,35.6170,10,'USD','Adra','70999998','CASH','Box') returning id`));
+log('stuck-order alarm marks old searching orders (060)', await (async () => { await db.exec(`update public.orders set created_at = now() - interval '20 minutes' where status = 'PENDING'`); await db.exec(`select public.alert_stuck_orders()`); return (await db.query(`select count(*)::int n from public.orders where stuck_alerted_at is not null`)).rows; })());
+log('restaurant pin outside Lebanon is refused (061, expect PIN_OUTSIDE_LEBANON)', await (async () => { try { await db.exec(`update public.restaurants set lat = 17.9, lng = 35.4 where id = (select id from public.restaurants limit 1)`); return 'not refused'; } catch (e) { return String(e.message).slice(0, 80); } })());
+log('plus code address becomes the area name (061)', await (async () => { await db.exec(`update public.merchants set address = 'VFQW+C5X، Beirut', lat = 33.8886, lng = 35.4955 where id = (select id from public.merchants limit 1)`); return (await db.query(`select address from public.merchants where address like '%+%' or address like '%, Beirut' limit 2`)).rows; })());
+log('a customer cannot book for a restaurant (064, fail)', await as(X,'authenticated',`select public.restaurant_request_delivery('${lbRid}','Rana','70123456','Hamra, Bliss St',33.8960,35.4800,12,'USD',null)`));
+log('restaurant books a captain for its own customer (064)', await as(OW,'authenticated',`select public.restaurant_request_delivery('${lbRid}','Rana','70123456','Hamra, Bliss St',33.8960,35.4800,12,'USD','2 bags') is not null ok`));
+log('booked delivery: customer pays, not waiting for the kitchen (064)', await as(OW,'authenticated',`select status, billing_mode, store_name, payment_method, delivery_fee_lbp > 0 fee, restaurant_id is null not_waiting, package_notes from public.orders where sent_by_restaurant_id = '${lbRid}'`));
+log('captain contact: nothing before a captain accepts (065)', await as(OW,'authenticated',`select count(*) n from public.orders o, public.restaurant_order_captain(o.id) where o.sent_by_restaurant_id = '${lbRid}'`));
+log('restaurant sees its booked deliveries (064)', await as(OW,'authenticated',`select count(*) n from public.orders where sent_by_restaurant_id = '${lbRid}'`));
+log('search: coffee finds قهوة on other menus (066)', await as(X,'authenticated',`select public.search_terms('coffee') @> array['قهوه'] has_ar, public.search_hit('Beef Steak','tea') tea_in_steak, public.search_hit('Green tea','tea') tea_ok`));
+log('phone numbers cleaned (071)', await db.query(`select public.clean_phone('96181430283') a, public.clean_phone('+13322067') b, public.clean_phone('+9616504992804') c, public.clean_phone('03 322 067') d, public.clean_phone('+491781555743') e, public.clean_phone('+96170123456') f`).then(r=>r.rows));
+const csId = (await db.query(`select id from public.restaurants where slug='cs-laundry'`)).rows[0]?.id;
+log('laundry basket becomes trip 1: customer → laundry (074)', await as(X,'authenticated',`insert into public.orders (service_type,pickup_address,pickup_lat,pickup_lng,dropoff_address,dropoff_lat,dropoff_lng,item_price_amount,item_currency,recipient_name,recipient_phone,payment_method,package_notes,store_name,restaurant_id) values ('STORE_ORDER','C&S',33.871994,35.497508,'Hamra, Bliss St, Bldg Salam, floor 3',33.8960,35.4800,450000,'LBP','Rana','70123456','CASH','3 shirts','C&S','${csId}') returning service_type, pickup_address, dropoff_address, item_price_amount, laundry_total_lbp, laundry_stage, restaurant_id is null not_kitchen`));
+log('ready before the clothes arrive is refused (074, expect NOT_AT_LAUNDRY_YET)', await as(A,'authenticated',`select public.laundry_ready((select id from public.orders where laundry_stage='TO_LAUNDRY' limit 1), 450000)`));
+await db.exec(`update public.orders set status='COMPLETED' where laundry_stage='TO_LAUNDRY'`);
+log('ready books the return trip with the bill (074)', await as(A,'authenticated',`select public.laundry_ready((select id from public.orders where laundry_stage='TO_LAUNDRY' limit 1), 425000) is not null ok`));
+log('return trip: laundry → customer, collects the bill (074)', await db.query(`select laundry_stage, pickup_address, dropoff_address, item_price_amount, recipient_name from public.orders where laundry_stage is not null order by created_at`).then(r=>r.rows));
+log('ready twice is refused (074, expect ALREADY_SENT)', await as(A,'authenticated',`select public.laundry_ready((select laundry_of from public.orders where laundry_stage='RETURN' limit 1), 1)`));
+const zRid = (await db.query(`select id from public.restaurants where slug='zahrawi'`)).rows[0]?.id;
+await db.exec(`insert into public.restaurant_staff (restaurant_id, profile_id) values ('${zRid}','${OW}') on conflict do nothing`);
+const pc = await as(X,'authenticated',`select public.open_place_chat('${zRid}') id`);
+log('customer opens a pharmacy chat (077)', pc);
+log('customer asks a price (077)', await as(X,'authenticated',`select public.send_place_message('${pc[0]?.id}', 'بكم البنادول؟') is not null ok`));
+log('pharmacy inbox shows it unread (077)', await as(OW,'authenticated',`select last_body, unread from public.place_inbox() where restaurant_id = '${zRid}'`));
+log('pharmacy answers (077)', await as(OW,'authenticated',`select public.send_place_message('${pc[0]?.id}', '٢٥٠ ألف') is not null ok`));
+log('someone else cannot read it (077)', await as(C,'authenticated',`select count(*) n from public.place_messages`));
+log('daily reports run (061)', await (async () => { await db.exec(`select public.remind_missing_daily_menus(); select public.daily_health_report();`); return 'ok'; })());

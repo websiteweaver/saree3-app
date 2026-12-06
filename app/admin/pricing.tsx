@@ -23,7 +23,8 @@ const NUMERIC_FIELDS: { key: keyof AppSettings; label: string }[] = [
   { key: 'night_surcharge_pct', label: 'Night surcharge 00:00–06:00 (%)' },
   { key: 'round_to_usd', label: 'Round fees up to ($)' },
   { key: 'usd_rate_lbp', label: 'Dollar rate (L.L for $1)' },
-  { key: 'driver_share_pct', label: 'Driver share (%)' },
+  { key: 'driver_share_pct', label: 'Driver share (%) — used when pay by the hour is off' },
+  { key: 'driver_hourly_usd', label: 'Captain pay per hour ($) — used when pay by the hour is on' },
   { key: 'default_credit_limit_lbp', label: 'Default driver credit limit (LBP)' },
   { key: 'offer_timeout_seconds', label: 'Offer timeout (seconds)' },
   { key: 'auto_block_min_rating', label: 'Auto-block below rating' },
@@ -56,10 +57,10 @@ export default function AdminPricing() {
     await supabase.from('zones').update({ flat_price_usd: z.flat_price_usd, radius_km: z.radius_km, is_active: z.is_active }).eq('id', z.id);
   };
 
-  const toggle = (key: 'second_order_free' | 'require_proof_of_delivery' | 'wa_notify_recipients', label: string) => (
+  const toggle = (key: 'first_order_free' | 'second_order_free' | 'announce_new_stores' | 'announce_offers' | 'require_proof_of_delivery' | 'wa_notify_recipients' | 'points_enabled' | 'driver_pay_hourly', label: string) => (
     <Row className="justify-between py-2">
       <Text className="font-semibold text-navy">{label}</Text>
-      <Switch value={s[key]} onValueChange={(v) => setS({ ...s, [key]: v })} />
+      <Switch value={s[key] !== false} onValueChange={(v) => setS({ ...s, [key]: v })} />
     </Row>
   );
 
@@ -82,8 +83,23 @@ export default function AdminPricing() {
               </View>
             ))}
           </Row>
+          {toggle('first_order_free', '🎁 1st order free delivery (new customers)')}
           {toggle('second_order_free', '🎁 2nd order free delivery')}
+          {toggle('announce_new_stores', '🔔 Notify customers when a new store goes live')}
+          {toggle('announce_offers', '🔔 Notify customers about new offers')}
           {toggle('require_proof_of_delivery', '📸 Require proof of delivery photo')}
+          {toggle('driver_pay_hourly', '⏱️ Pay captains by the hour (instead of a share of each delivery)')}
+          {toggle('points_enabled', '⭐ Points (earn on delivery, spend for $ off)')}
+          <Row className="flex-wrap gap-x-4">
+            <View className="min-w-[220px] flex-1">
+              <Field label="Points earned per $1 of delivery" keyboardType="numeric" value={String(s.points_per_usd ?? 10)}
+                onChangeText={(v) => setS({ ...s, points_per_usd: Number(v.replace(/\D/g, '')) })} />
+            </View>
+            <View className="min-w-[220px] flex-1">
+              <Field label="Points for $1 off delivery" keyboardType="numeric" value={String(s.points_per_usd_off ?? 100)}
+                onChangeText={(v) => setS({ ...s, points_per_usd_off: Math.max(1, Number(v.replace(/\D/g, '')) || 1) })} />
+            </View>
+          </Row>
           <Row className="flex-wrap gap-x-4">
             <View className="min-w-[220px] flex-1"><Field label="Whish number" value={s.whish_number} onChangeText={(v) => setS({ ...s, whish_number: v })} /></View>
             <View className="min-w-[220px] flex-1"><Field label="OMT number" value={s.omt_number} onChangeText={(v) => setS({ ...s, omt_number: v })} /></View>

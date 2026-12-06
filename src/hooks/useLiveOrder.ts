@@ -1,4 +1,6 @@
+import * as Notifications from 'expo-notifications';
 import { useEffect, useRef, useState } from 'react';
+import { AppState, Platform } from 'react-native';
 import { supabase } from '@/lib/supabase';
 import type { LatLng } from '@/lib/geo';
 import type { Driver, Order, OrderPeople } from '@/types/db';
@@ -14,17 +16,45 @@ export function useLiveOrder(orderId: string | undefined) {
   const [trail, setTrail] = useState<LatLng[]>([]);
   const lastDriverId = useRef<string | null>(null);
 
-  // Order row
+  // Order row. Live updates can be missed (phone asleep, app in the background, weak signal),
+  // so the row is also re-read when the app comes back, when a push about it arrives,
+  // when the live channel drops, and every 15 s until the order is finished.
   useEffect(() => {
     if (!orderId) return;
-    supabase.from('orders').select('*').eq('id', orderId).single().then(({ data }) => setOrder(data as Order));
+    let finished = false;
+    const reload = () =>
+      supabase.from('orders').select('*').eq('id', orderId).single().then(({ data }) => {
+        if (!data) return;
+        finished = ['COMPLETED', 'CANCELLED'].includes((data as Order).status);
+        setOrder(data as Order);
+      });
+    reload();
     const ch = supabase
       .channel(`order:${orderId}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders', filter: `id=eq.${orderId}` }, (p) =>
-        setOrder(p.new as Order),
-      )
-      .subscribe();
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders', filter: `id=eq.${orderId}` }, (p) => {
+        const o = p.new as Order;
+        finished = ['COMPLETED', 'CANCELLED'].includes(o.status);
+        setOrder((prev) => ({ ...(prev ?? {}), ...o }) as Order);
+      })
+      .subscribe((state) => {
+        if (state === 'SUBSCRIBED' || state === 'CHANNEL_ERROR' || state === 'TIMED_OUT') reload();
+      });
+    const timer = setInterval(() => {
+      if (!finished) reload();
+    }, 15000);
+    const app = AppState.addEventListener('change', (st) => {
+      if (st === 'active') reload();
+    });
+    const push =
+      Platform.OS === 'web'
+        ? null
+        : Notifications.addNotificationReceivedListener((n) => {
+            if ((n.request.content.data as { orderId?: string } | undefined)?.orderId === orderId) reload();
+          });
     return () => {
+      clearInterval(timer);
+      app.remove();
+      push?.remove();
       supabase.removeChannel(ch);
     };
   }, [orderId]);

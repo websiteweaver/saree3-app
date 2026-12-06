@@ -6,6 +6,7 @@
     "@expo/metro-runtime": "~57.0.16",
     "@maplibre/maplibre-react-native": "^11.4.0",
     "@react-native-async-storage/async-storage": "2.2.0",
+    "@sentry/react-native": "~7.11.0",
     "@supabase/supabase-js": "^2.116.0",
     "expo": "~57.0.25",
     "expo-asset": "~57.0.18",
@@ -47,6 +48,7 @@
     "@electric-sql/pglite": "^0.5.8",
     "@types/react": "~19.2.2",
     "babel-preset-expo": "~57.0.12",
+    "supabase": "2.122.1",
     "typescript": "~6.0.3"
   },
   "scripts": {
@@ -56,12 +58,12 @@
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
     "db:push": "supabase db push",
-    "functions:deploy": "supabase functions deploy dispatch-order --no-verify-jwt && supabase functions deploy notify-status --no-verify-jwt && supabase functions deploy broadcast --no-verify-jwt && supabase functions deploy delete-account --no-verify-jwt && supabase functions deploy send-statements --no-verify-jwt && supabase functions deploy wa-webhook --no-verify-jwt && supabase functions deploy wa-notify --no-verify-jwt && supabase functions deploy order-chat --no-verify-jwt && supabase functions deploy wa-admin-reply --no-verify-jwt && supabase functions deploy assistant --no-verify-jwt",
+    "functions:deploy": "supabase functions deploy dispatch-order --no-verify-jwt && supabase functions deploy notify-status --no-verify-jwt && supabase functions deploy broadcast --no-verify-jwt && supabase functions deploy delete-account --no-verify-jwt && supabase functions deploy send-statements --no-verify-jwt && supabase functions deploy wa-webhook --no-verify-jwt && supabase functions deploy wa-notify --no-verify-jwt && supabase functions deploy order-chat --no-verify-jwt && supabase functions deploy wa-admin-reply --no-verify-jwt && supabase functions deploy wa-reprocess --no-verify-jwt && supabase functions deploy assistant --no-verify-jwt && supabase functions deploy partner-outreach --no-verify-jwt && supabase functions deploy ops-alerts --no-verify-jwt && supabase functions deploy place-chat --no-verify-jwt",
     "db:test": "node supabase/tests/e2e.mjs",
     "i18n:check": "node supabase/tests/i18n.mjs",
     "test": "npm run typecheck && npm run i18n:check && npm run db:test",
     "update": "eas update --channel production --environment production",
-    "web:deploy": "expo export --platform web && npx wrangler pages deploy dist --project-name saree3-web --branch main --commit-dirty=true"
+    "web:deploy": "expo export --platform web && node scripts/web-head.mjs && npx wrangler pages deploy dist --project-name saree3-web --branch main --commit-dirty=true"
   },
   "private": true
 }

@@ -1,3 +1,19 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Light colours by default; AppearanceProvider swaps them for dark mode. */
+:root {
+  --c-cream: 245 245 245;
+  --c-surface: 255 255 255;
+  --c-text: 22 22 22;
+  --c-text-soft: 58 58 58;
+  --c-navy-bg: 22 22 22;
+  --c-line: 22 22 22;
+  --c-brand-light: 255 231 214;
+  --c-brand-ink: 169 64 0;
+  --c-gray-200: 229 231 235;
+  --c-gray-400: 156 163 175;
+  --c-gray-500: 107 114 128;
+  --c-gray-600: 75 85 99;
+}

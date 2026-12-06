@@ -8,7 +8,7 @@ export function ServicePicker({ value, onChange }: { value: ServiceType; onChang
   const { t, row } = useI18n();
   return (
     <View className={`${row} gap-2`}>
-      {(Object.keys(ICONS) as ServiceType[]).map((s) => {
+      {(Object.keys(ICONS) as ServiceType[]).filter((s) => s !== 'URGENT').map((s) => {
         const active = s === value;
         return (
           <Pressable

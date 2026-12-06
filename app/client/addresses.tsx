@@ -2,7 +2,7 @@ import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { AppMap } from '@/components/AppMap';
+import { AreaPicker, areaLabel } from '@/components/AreaPicker';
 import { Button, Card, Chip, Field, Row } from '@/components/ui';
 import {
   ADDRESS_ICON,
@@ -14,10 +14,11 @@ import {
   type AddressDraft,
 } from '@/lib/addresses';
 import { BEIRUT_CENTER, type LatLng } from '@/lib/geo';
-import { coordsLabel, reverseGeocode } from '@/lib/geocode';
 import { useAuth } from '@/providers/AuthProvider';
+import { PhoneField } from '@/components/PhoneField';
 import { useI18n } from '@/providers/LanguageProvider';
 import type { ClientAddress } from '@/types/db';
+import { SignInGate } from '@/components/SignInGate';
 
 const blank = (p?: LatLng): AddressDraft => ({
   title: '',
@@ -39,7 +40,7 @@ const blank = (p?: LatLng): AddressDraft => ({
  * "My places": save Home, the office, mum's building once — with the floor,
  * the flat and the landmark — and never pin them again.
  */
-export default function Addresses() {
+function Addresses() {
   const { t, lang, row } = useI18n();
   const { session } = useAuth();
   // Opened from the map with a pin already chosen: /client/addresses?lat=..&lng=..&addr=..
@@ -60,7 +61,7 @@ export default function Addresses() {
     const lat = Number(params.lat);
     const lng = Number(params.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-    setEditing({ draft: { ...blank({ latitude: lat, longitude: lng }), address: params.addr ?? '' } });
+    setEditing({ draft: { ...blank({ latitude: lat, longitude: lng }), address: '' } });
   }, [params.lat, params.lng, params.addr]);
 
   const set = (patch: Partial<AddressDraft>) =>
@@ -108,7 +109,7 @@ export default function Addresses() {
     const d = editing.draft;
     return (
       <SafeAreaView className="flex-1 bg-cream">
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} className="flex-1">
+        <KeyboardAvoidingView behavior="padding" className="flex-1">
           <Row className="justify-between px-4 py-2">
             <Pressable onPress={() => setEditing(null)} className="p-2">
               <Text className="text-lg font-bold text-navy">{t('common.back')}</Text>
@@ -120,21 +121,6 @@ export default function Addresses() {
           </Row>
 
           <ScrollView contentContainerClassName="p-4 gap-4 pb-28" keyboardShouldPersistTaps="handled">
-            <Card className="gap-2 p-0 overflow-hidden">
-              <View className="h-40">
-                <AppMap
-                  className="flex-1"
-                  initialRegion={{ latitude: d.lat, longitude: d.lng, latitudeDelta: 0.01, longitudeDelta: 0.01 }}
-                  markers={[{ id: 'pin', coordinate: { latitude: d.lat, longitude: d.lng }, kind: 'pickup' }]}
-                  onRegionChangeComplete={async (c) => {
-                    set({ lat: c.latitude, lng: c.longitude });
-                    if (!d.address.trim()) set({ address: await reverseGeocode(c) });
-                  }}
-                />
-              </View>
-              <Text className="px-4 pb-3 text-xs text-gray-500">{t('addresses.moveMapHint')}</Text>
-            </Card>
-
             <Card>
               <Field label={t('addresses.title')} value={d.title} onChangeText={(v) => set({ title: v })} placeholder={t('addresses.titlePlaceholder')} />
               <Row className="mb-3 gap-2">
@@ -142,11 +128,10 @@ export default function Addresses() {
                   <Chip key={k} label={`${ADDRESS_ICON[k]} ${t(`addresses.kinds.${k}`)}`} active={d.kind === k} onPress={() => set({ kind: k })} />
                 ))}
               </Row>
-              <Field
-                label={t('addresses.street')}
-                value={d.address}
-                onChangeText={(v) => set({ address: v })}
-                placeholder={coordsLabel({ latitude: d.lat, longitude: d.lng })}
+              <AreaPicker
+                value={null}
+                fallbackLabel={d.address}
+                onChange={(z, pin) => set({ address: areaLabel(z, lang), lat: pin?.latitude ?? Number(z.center_lat), lng: pin?.longitude ?? Number(z.center_lng) })}
               />
               <Row className="gap-2">
                 <View className="flex-1"><Field label={t('addresses.building')} value={d.building ?? ''} onChangeText={(v) => set({ building: v })} /></View>
@@ -160,7 +145,7 @@ export default function Addresses() {
             <Card>
               <Text className="mb-2 text-base font-bold text-navy">{t('addresses.whoReceives')}</Text>
               <Field label={t('client.recipientName')} value={d.recipient_name ?? ''} onChangeText={(v) => set({ recipient_name: v })} />
-              <Field label={t('client.recipientPhone')} value={d.recipient_phone ?? ''} onChangeText={(v) => set({ recipient_phone: v })} keyboardType="phone-pad" placeholder="70 123 456" />
+              <PhoneField label={t('client.recipientPhone')} value={d.recipient_phone ?? ''} onChange={(v) => set({ recipient_phone: v })} />
               <Text className="text-xs text-gray-500">{t('addresses.whoReceivesHint')}</Text>
             </Card>
 
@@ -210,5 +195,13 @@ export default function Addresses() {
         ))}
       </ScrollView>
     </SafeAreaView>
+  );
+}
+
+export default function AddressesScreen() {
+  return (
+    <SignInGate>
+      <Addresses />
+    </SignInGate>
   );
 }

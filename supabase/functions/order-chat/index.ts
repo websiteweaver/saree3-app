@@ -5,7 +5,7 @@
 // Called by the order_messages insert trigger with the service-role key.
 import { isServiceCall } from '../_shared/keys.ts';
 import { adminClient, json, sendExpoPush } from '../_shared/expo-push.ts';
-import { firstName, sendTemplateLogged, sendTextLogged, windowOpen, type Lang } from '../_shared/whatsapp.ts';
+import { appFirst, firstName, sendTemplateLogged, sendTextLogged, windowOpen, type Lang } from '../_shared/whatsapp.ts';
 
 Deno.serve(async (req) => {
   if (!isServiceCall(req)) {
@@ -62,9 +62,12 @@ Deno.serve(async (req) => {
       const sender = merchant?.business_name || firstName(client?.full_name) || 'SAREE3';
       const captain = firstName(driver?.full_name) || (lang === 'ar' ? 'الكابتن' : 'Captain');
       const c = { id: contact.id, phone: contact.phone };
+      // Free text inside the 24-hour window; outside it, the app notification if they have the app,
+      // and only otherwise the (charged) template.
       const r = windowOpen(contact.last_inbound_at)
         ? await sendTextLogged(supabase, c, `🏍️ ${lang === 'ar' ? 'الكابتن' : 'Captain'} ${captain}: ${msg.body}`, { order_id: order.id, author: 'driver' })
-        : await sendTemplateLogged(supabase, c, 'saree3_captain_message', lang, [sender, msg.body], { order_id: order.id, author: 'driver' });
+        : await appFirst(supabase, contact.phone, { title: `🏍️ ${lang === 'ar' ? 'الكابتن' : 'Captain'} ${captain}`, body: msg.body, data: { type: 'ORDER_MESSAGE', orderId: order.id } },
+            () => sendTemplateLogged(supabase, c, 'saree3_captain_message', lang, [sender, msg.body], { order_id: order.id, author: 'driver' }));
       waStatus = r.id ? 'sent' : 'failed';
     } else if (contact?.opted_out_at) {
       waStatus = 'opted_out';
@@ -80,7 +83,8 @@ Deno.serve(async (req) => {
         const b = { id: booker.id, phone: booker.phone };
         const r = windowOpen(booker.last_inbound_at)
           ? await sendTextLogged(supabase, b, `🏍️ ${lang === 'ar' ? 'الكابتن' : 'Captain'} ${captain}: ${msg.body}`, { order_id: order.id, author: 'driver' })
-          : await sendTemplateLogged(supabase, b, 'saree3_captain_message', lang, ['SAREE3', msg.body], { order_id: order.id, author: 'driver' });
+          : await appFirst(supabase, booker.phone, { title: `🏍️ ${lang === 'ar' ? 'الكابتن' : 'Captain'} ${captain}`, body: msg.body, data: { type: 'ORDER_MESSAGE', orderId: order.id } },
+              () => sendTemplateLogged(supabase, b, 'saree3_captain_message', lang, ['SAREE3', msg.body], { order_id: order.id, author: 'driver' }));
         if (!contact) waStatus = r.id ? 'sent' : 'failed';
       }
     }

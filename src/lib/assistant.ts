@@ -20,19 +20,22 @@ export type AssistantAction =
       recipient_name?: string;
       recipient_phone?: string;
     }
-  | { type: 'OPEN'; screen: 'orders' | 'home' | 'settings' | 'support' | 'search'; order_id?: string; query?: string };
+  | { type: 'OPEN'; screen: 'orders' | 'home' | 'settings' | 'support' | 'search' | 'place'; order_id?: string; query?: string; restaurant_id?: string };
 
 export type AssistantReply = { transcript?: string | null; reply?: string; action?: AssistantAction | null; error?: string; audio_url?: string | null };
 
 export async function askAssistant(input: {
   text?: string;
   audioUri?: string;
-  language: 'ar' | 'en';
+  language: 'ar' | 'en' | 'fr';
   here?: LatLng | null;
   /** Ask the server for a natural-sounding spoken reply (audio_url). */
   speak?: boolean;
+  /** The conversation so far (oldest first), so the assistant remembers what was said. */
+  history?: { role: 'user' | 'assistant'; text: string }[];
 }): Promise<AssistantReply> {
   const { language, here, speak } = input;
+  const history = (input.history ?? []).slice(-10);
   try {
     let body: FormData | Record<string, unknown>;
     if (input.audioUri) {
@@ -45,13 +48,14 @@ export async function askAssistant(input: {
       }
       form.append('language', language);
       if (speak) form.append('speak', '1');
+      if (history.length) form.append('history', JSON.stringify(history));
       if (here) {
         form.append('lat', String(here.latitude));
         form.append('lng', String(here.longitude));
       }
       body = form;
     } else {
-      body = { text: input.text ?? '', language, lat: here?.latitude, lng: here?.longitude, speak: !!speak };
+      body = { text: input.text ?? '', language, lat: here?.latitude, lng: here?.longitude, speak: !!speak, history };
     }
     const { data, error } = await supabase.functions.invoke('assistant', { body });
     if (error) {
@@ -102,6 +106,9 @@ export function runAssistantAction(action: AssistantAction, openSupport: () => v
       return;
     case 'search':
       router.push({ pathname: '/client/search', params: action.query ? { q: action.query } : {} });
+      return;
+    case 'place':
+      if (action.restaurant_id) router.push({ pathname: '/client/restaurant/[id]', params: { id: action.restaurant_id } });
       return;
     case 'support':
       openSupport();

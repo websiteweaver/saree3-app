@@ -3,7 +3,8 @@
 // Called by the orders status trigger with the service-role key. Drivers never see the number.
 import { isServiceCall } from '../_shared/keys.ts';
 import { adminClient, json } from '../_shared/expo-push.ts';
-import { firstName, lbp, sendTemplateLogged, type Lang } from '../_shared/whatsapp.ts';
+import { appFirst, appUsersForPhone, firstName, lbp, sendTemplateLogged, type Lang } from '../_shared/whatsapp.ts';
+import { renderTemplate, type TemplateName } from '../_shared/wa-templates.ts';
 
 Deno.serve(async (req) => {
   if (!isServiceCall(req)) {
@@ -32,7 +33,25 @@ Deno.serve(async (req) => {
 
   const lang: Lang = contact.language === 'en' ? 'en' : 'ar';
   const name = firstName(order.recipient_name) || firstName(contact.name) || (lang === 'ar' ? 'صديقنا' : 'there');
-  const sender = merchant?.business_name || firstName(client?.full_name) || 'SAREE3';
+  // Ordered for themselves (same phone, or the same name as the account): "an order from Fifi"
+  // to Fifi makes no sense, so name the shop (store orders) or SAREE3 instead.
+  const tail = (p?: string | null) => String(p ?? '').replace(/\D/g, '').slice(-8);
+  const selfOrder =
+    !merchant &&
+    ((!!tail(client?.phone_number) && tail(client?.phone_number) === tail(contact.phone ?? priv.recipient_phone)) ||
+      (!!firstName(client?.full_name) && firstName(client?.full_name).toLowerCase() === firstName(order.recipient_name).toLowerCase()));
+  // They ordered for themselves in the app and the app can reach their phone:
+  // the app notifications cover every step, so no WhatsApp on top.
+  if (selfOrder && order.client_id && !order.booked_contact_id) {
+    const { count } = await supabase.from('push_tokens').select('token', { count: 'exact', head: true }).eq('user_id', order.client_id);
+    if ((count ?? 0) > 0) return json({ skipped: 'self order in the app: app notifications instead' });
+  }
+  // The recipient is the customer who ordered, with the app: the app already notifies every step.
+  if (order.client_id && (await appUsersForPhone(supabase, contact.phone)).includes(order.client_id)) {
+    return json({ skipped: 'recipient is the app customer: app notifications instead' });
+  }
+  const brand = lang === 'ar' ? 'سريع' : 'SAREE3';
+  const sender = merchant?.business_name || (selfOrder ? order.store_name?.trim() || brand : firstName(client?.full_name)) || brand;
   const captain = firstName(driver?.full_name) || (lang === 'ar' ? 'سريع' : 'SAREE3');
   const track = `${settings.tracking_base_url}?t=${order.tracking_token}`;
   const due =
@@ -42,15 +61,19 @@ Deno.serve(async (req) => {
 
   const c = { id: contact.id, phone: contact.phone };
   const ctx = { order_id };
+  // The app notification if they have SAREE3 installed (free), otherwise the WhatsApp template.
+  const notify = (name: TemplateName, params: string[]) =>
+    appFirst(supabase, contact.phone, { title: lang === 'ar' ? 'سريع 🛵' : 'SAREE3 🛵', body: renderTemplate(name, lang, params), data: { url: track, orderId: order_id } },
+      () => sendTemplateLogged(supabase, c, name, lang, params, ctx));
   let r;
   switch (status) {
     case 'ASSIGNED':
       if (order.recipient_notified_at) return json({ skipped: 'already notified' });
-      r = await sendTemplateLogged(supabase, c, 'saree3_order_assigned', lang, [name, sender, captain, track], ctx);
+      r = await notify('saree3_order_assigned', [name, sender, captain, track]);
       if (r.id) await supabase.from('orders').update({ recipient_notified_at: new Date().toISOString() }).eq('id', order_id);
       break;
     case 'PICKED_UP':
-      r = await sendTemplateLogged(supabase, c, 'saree3_order_on_the_way', lang, [name, captain, sender, due, track], ctx);
+      r = await notify('saree3_order_on_the_way', [name, captain, sender, due, track]);
       if (r.id && !order.recipient_notified_at) {
         await supabase.from('orders').update({ recipient_notified_at: new Date().toISOString() }).eq('id', order_id);
       }
@@ -59,13 +82,13 @@ Deno.serve(async (req) => {
       // Ask about offers at most once every 60 days, and never if they already said yes.
       const askedRecently = contact.offer_asked_at && Date.now() - new Date(contact.offer_asked_at).getTime() < 60 * 864e5;
       const ask = !contact.marketing_opt_in && !askedRecently;
-      r = await sendTemplateLogged(supabase, c, ask ? 'saree3_order_delivered' : 'saree3_order_delivered_thanks', lang, [sender], ctx);
-      if (r.id && ask) await supabase.from('contacts').update({ offer_asked_at: new Date().toISOString() }).eq('id', contact.id);
+      r = await notify(ask ? 'saree3_order_delivered' : 'saree3_order_delivered_thanks', [sender]);
+      if (r.id && ask && r.via === 'whatsapp') await supabase.from('contacts').update({ offer_asked_at: new Date().toISOString() }).eq('id', contact.id);
       break;
     }
     case 'CANCELLED':
       if (!order.recipient_notified_at) return json({ skipped: 'recipient never notified' });
-      r = await sendTemplateLogged(supabase, c, 'saree3_order_cancelled', lang, [name, sender], ctx);
+      r = await notify('saree3_order_cancelled', [name, sender]);
       break;
     default:
       return json({ skipped: status });

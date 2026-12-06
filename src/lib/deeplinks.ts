@@ -19,6 +19,31 @@ export async function openWaze({ latitude, longitude }: LatLng) {
 
 export const callPhone = (phone: string) => Linking.openURL(`tel:${phone}`);
 
+/**
+ * Opens a payment app. Android: the Play Store "launch" link opens the app directly
+ * (its store page when missing). iPhone: Whish and OMT have no reliable link into their
+ * apps (their web links open the website), so their App Store page opens, where the
+ * button says "Open". Whish Pay payment links will replace this for Whish.
+ */
+async function openPaymentApp(androidPackage: string, iosAppId: string) {
+  const play = `https://play.google.com/store/apps/details?id=${androidPackage}`;
+  try {
+    if (Platform.OS === 'android') return await Linking.openURL(`market://launch?id=${androidPackage}`);
+    if (Platform.OS === 'ios') return await Linking.openURL(`https://apps.apple.com/app/id${iosAppId}`);
+    return await Linking.openURL(play);
+  } catch {
+    try {
+      await Linking.openURL(play);
+    } catch {}
+  }
+}
+
+/** Whish Money (money.whish.android / App Store 1284243483). */
+export const openWhishApp = () => openPaymentApp('money.whish.android', '1284243483');
+
+/** OMT Pay (com.tedmob.omt / App Store 1401392516). */
+export const openOmtApp = () => openPaymentApp('com.tedmob.omt', '1401392516');
+
 export function openWhatsApp(phoneE164NoPlus: string, text = '') {
   const url = `https://wa.me/${phoneE164NoPlus.replace(/\D/g, '')}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
   return Linking.openURL(url);

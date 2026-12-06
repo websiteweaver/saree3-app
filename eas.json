@@ -21,6 +21,13 @@
       "autoIncrement": true,
       "environment": "production",
       "channel": "production"
+    },
+    "production-nopush": {
+      "extends": "production",
+      "env": {
+        "SAREE3_IOS_NO_PUSH": "1",
+        "EXPO_NO_CAPABILITY_SYNC": "1"
+      }
     }
   },
   "submit": {
@@ -30,7 +37,7 @@
         "releaseStatus": "draft"
       },
       "ios": {
-        "ascAppId": "REPLACE_WITH_APP_STORE_CONNECT_APP_ID"
+        "ascAppId": "6827971924"
       }
     }
   }

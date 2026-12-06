@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { prettyPhone } from '@/lib/phone';
 import { ScrollView, Text, View } from 'react-native';
 import { askNumber, PageHeader } from '@/components/admin';
 import { Button, Chip, Row, StatusPill } from '@/components/ui';
@@ -58,7 +59,7 @@ export default function AdminDrivers() {
                 <View>
                   <Text className="text-lg font-black text-navy">{d.profiles?.full_name ?? '—'}</Text>
                   <Text className="text-sm text-gray-500">
-                    {d.profiles?.phone_number} · {d.vehicle_type} {d.plate_number ?? ''} · ⭐ {d.rating_avg ?? '—'} ({d.rating_count})
+                    {prettyPhone(d.profiles?.phone_number)} · {d.vehicle_type} {d.plate_number ?? ''} · ⭐ {d.rating_avg ?? '—'} ({d.rating_count})
                   </Text>
                   <Text className="text-xs text-gray-400">{d.current_zone_id ?? '—'} · {formatTime(d.last_seen_at, lang)}</Text>
                 </View>
@@ -86,14 +87,25 @@ export default function AdminDrivers() {
                   className="h-10"
                   onPress={() => act(() => supabase.rpc('admin_set_driver', { p_driver_id: d.id, p_approved: null, p_blocked: !d.is_blocked, p_credit_limit_lbp: null }))}
                 />
-                <Button title={t('admin.recordSettlement')} variant="outline" className="h-10"
-                  onPress={() => {
-                    const amount = askNumber(`${t('admin.recordSettlement')}\n${t('admin.settlementHint')}`, String(owed));
-                    if (amount) act(() => supabase.rpc('admin_record_settlement', { p_driver_id: d.id, p_amount_lbp: amount, p_note: 'Admin panel' }));
+                <Button title={`💵 ${t('admin.wallet.paidUs')}`} variant="outline" className="h-10"
+                  onPress={async () => {
+                    const amount = await askNumber(`${t('admin.wallet.paidUs')} (ل.ل)`, String(owed || ''));
+                    if (amount && amount > 0) act(() => supabase.rpc('admin_record_settlement', { p_driver_id: d.id, p_amount_lbp: amount, p_note: 'Captain paid SAREE3' }));
+                  }} />
+                <Button title={`💸 ${t('admin.wallet.wePaid')}`} variant="outline" className="h-10"
+                  onPress={async () => {
+                    const amount = await askNumber(`${t('admin.wallet.wePaid')} (ل.ل)`, String(Math.max(d.wallet_balance_lbp, 0) || ''));
+                    if (amount && amount > 0) act(() => supabase.rpc('admin_record_settlement', { p_driver_id: d.id, p_amount_lbp: -amount, p_note: 'SAREE3 paid captain' }));
+                  }} />
+                <Button title={`✏️ ${t('admin.wallet.setBalance')}`} variant="outline" className="h-10"
+                  onPress={async () => {
+                    const target = await askNumber(`${t('admin.wallet.setBalance')} (ل.ل)\n${t('admin.wallet.setHint')}`, String(d.wallet_balance_lbp));
+                    if (target != null && target !== d.wallet_balance_lbp)
+                      act(() => supabase.rpc('admin_record_settlement', { p_driver_id: d.id, p_amount_lbp: target - d.wallet_balance_lbp, p_note: 'Admin set balance' }));
                   }} />
                 <Button title={t('admin.creditLimit')} variant="outline" className="h-10"
-                  onPress={() => {
-                    const limit = askNumber(t('admin.creditLimit'), String(d.credit_limit_lbp));
+                  onPress={async () => {
+                    const limit = await askNumber(t('admin.creditLimit'), String(d.credit_limit_lbp));
                     if (limit != null) act(() => supabase.rpc('admin_set_driver', { p_driver_id: d.id, p_approved: null, p_blocked: null, p_credit_limit_lbp: limit }));
                   }} />
                 {([['🪪 ID', d.id_document_path], ['📄 Licence', d.license_path], ['🏍️ Reg.', d.vehicle_registration_path]] as const).map(([label, path]) =>

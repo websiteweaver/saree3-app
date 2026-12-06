@@ -20,6 +20,12 @@ export const supabase = createClient(url ?? 'http://localhost', anonKey ?? 'miss
   realtime: { params: { eventsPerSecond: 10 } },
 });
 
+// Stay signed in: ask the browser not to evict our saved session (Chrome/Safari may clear site data
+// of sites that are rarely opened). Native apps already keep it in AsyncStorage.
+if (Platform.OS === 'web' && typeof navigator !== 'undefined') {
+  try { navigator.storage?.persist?.(); } catch { /* not supported: ignore */ }
+}
+
 // Keep the auth token fresh only while the app is in the foreground.
 if (Platform.OS !== 'web') {
   AppState.addEventListener('change', (state) => {
@@ -32,6 +38,8 @@ if (Platform.OS !== 'web') {
 export function rpcErrorKey(message: string | undefined): string {
   const known = [
     'ORDER_NOT_ACTIVE',
+    'NOT_AT_LAUNDRY_YET',
+    'ALREADY_SENT',
     'RATE_LIMITED',
     'RIDE_NOT_FOR_SHOPS',
     'WINDOW_CLOSED',
@@ -52,6 +60,10 @@ export function rpcErrorKey(message: string | undefined): string {
     'SCHEDULE_TOO_SOON',
     'SCHEDULE_TOO_FAR',
     'SCHEDULING_OFF',
+    'RESTAURANT_CLOSED',
+    'DROPOFF_SAME_AS_PICKUP',
+    'DROPOFF_ADDRESS_MISSING',
+    'OUT_OF_AREA',
   ];
   return known.find((k) => message?.includes(k)) ?? 'GENERIC';
 }

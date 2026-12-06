@@ -63,18 +63,23 @@ function toPlace(f: Feature, i: number): Place | null {
 }
 
 /** Search places by name. Returns [] rather than throwing when the geocoder is unreachable. */
-export async function searchPlaces(query: string, near?: LatLng | null, lang: 'ar' | 'en' = 'en'): Promise<Place[]> {
+export async function searchPlaces(query: string, near?: LatLng | null, lang: 'ar' | 'en' | 'fr' = 'en'): Promise<Place[]> {
   const q = query.trim();
   if (q.length < 2) return [];
-  const params = new URLSearchParams({ q, limit: '8', lang: lang === 'ar' ? 'default' : 'en' });
+  const params = new URLSearchParams({ q, limit: '20', lang: lang === 'ar' ? 'default' : lang });
   params.set('bbox', `${BBOX.minLng},${BBOX.minLat},${BBOX.maxLng},${BBOX.maxLat}`);
-  if (near) {
-    params.set('lat', String(near.latitude));
-    params.set('lon', String(near.longitude));
-  }
+  // Closest first: the customer's spot, or Beirut when we don't know it.
+  const c = near ?? { latitude: 33.8938, longitude: 35.5018 };
+  params.set('lat', String(c.latitude));
+  params.set('lon', String(c.longitude));
   const json = await getJson(`${BASE}/api/?${params.toString()}`);
   const features: Feature[] = json?.features ?? [];
-  return features.map(toPlace).filter((p): p is Place => !!p);
+  // The box around Lebanon also touches Syria and northern Israel: keep Lebanese places only.
+  return features
+    .filter((f) => (f.properties?.countrycode ?? 'LB').toUpperCase() === 'LB')
+    .map(toPlace)
+    .filter((p): p is Place => !!p)
+    .slice(0, 8);
 }
 
 // Google "plus codes" like VFMM+7J4. Android's geocoder returns one as the
@@ -101,7 +106,11 @@ const human = (parts: (string | null | undefined)[]) =>
 export async function reverseGeocode(point: LatLng): Promise<string> {
   if (Platform.OS !== 'web') {
     try {
-      const [r] = await Location.reverseGeocodeAsync(point);
+      // The phone's geocoder sometimes never answers: give up after 3 s and use Photon.
+      const [r] = await Promise.race([
+        Location.reverseGeocodeAsync(point),
+        new Promise<never>((_, no) => setTimeout(() => no(new Error('timeout')), 3000)),
+      ]);
       if (r) {
         const line = human([r.street, r.name, r.district ?? r.subregion, r.city]);
         if (line) return line;
@@ -117,3 +126,24 @@ export async function reverseGeocode(point: LatLng): Promise<string> {
 }
 
 export const coordsLabel = coords;
+
+/** A typed address → a map point (for when nobody moved the pin). Searches near Beirut; null if nothing found. */
+export async function pointFromAddress(text: string, near?: LatLng | null): Promise<LatLng | null> {
+  const q = text.trim();
+  if (q.length < 3) return null;
+  // Only a match inside the service area (Greater Beirut, 9 km around the centre, like the server's
+  // region_for): «طريق الجديده» once matched a village 28 km away and the order was refused as out of area.
+  const inArea = (p: LatLng) => {
+    const a = ((p.latitude - 33.8886) * Math.PI) / 180;
+    const b = ((p.longitude - 35.4955) * Math.PI) / 180 * Math.cos((33.8886 * Math.PI) / 180);
+    return 6371 * Math.hypot(a, b) <= 8.5;
+  };
+  // People write the final ة as ه (and the other way round): try both spellings.
+  const variants = [q, q.replace(/ه(?=\s|$)/g, 'ة'), q.replace(/ة(?=\s|$)/g, 'ه')].filter((v, i, a) => a.indexOf(v) === i);
+  for (const v of variants) {
+    const found = await searchPlaces(/beirut|بيروت/i.test(v) ? v : `${v}, Beirut`, near ?? null, 'en').catch(() => []);
+    const p = found.find(inArea);
+    if (p) return { latitude: p.latitude, longitude: p.longitude };
+  }
+  return null;
+}

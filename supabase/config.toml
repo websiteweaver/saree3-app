@@ -39,5 +39,15 @@ verify_jwt = false
 [functions.order-chat]
 verify_jwt = false
 
+[functions.partner-outreach]
+verify_jwt = false  # the function checks the user itself (works with new JWT signing keys)
+
 [functions.wa-admin-reply]
 verify_jwt = false  # the function checks the user itself (works with new JWT signing keys)
+
+[functions.ops-alerts]
+verify_jwt = false  # called by the database (cron) with the service-role key; checked inside
+
+
+[functions.place-chat]
+verify_jwt = false

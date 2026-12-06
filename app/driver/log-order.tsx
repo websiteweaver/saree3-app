@@ -1,8 +1,9 @@
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { PinPicker, type PinValue } from '@/components/PinPicker';
+import type { AreaOption } from '@/components/AddressDetails';
+import { AreaPicker, areaLabel } from '@/components/AreaPicker';
 import { Button, Card, Chip, Field, Row } from '@/components/ui';
 import { startDriverTracking } from '@/lib/location-task';
 import { rpcErrorKey, supabase } from '@/lib/supabase';
@@ -11,13 +12,14 @@ import type { Currency, Merchant, Order } from '@/types/db';
 
 /** Driver at a shop counter logs the order himself; it's assigned to him and billed to the shop's account. */
 export default function LogShopOrder() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [shops, setShops] = useState<Merchant[]>([]);
   const [shopId, setShopId] = useState<string | null>(null);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
-  const [address, setAddress] = useState('');
-  const [pin, setPin] = useState<PinValue | null>(null);
+  // The customer's area comes from a list (no street typed); building/floor are optional.
+  const [area, setArea] = useState<AreaOption | null>(null);
+  const [details, setDetails] = useState('');
   const [invoice, setInvoice] = useState('');
   const [currency, setCurrency] = useState<Currency>('USD');
   const [notes, setNotes] = useState('');
@@ -29,19 +31,19 @@ export default function LogShopOrder() {
   }, []);
 
   const amount = invoice.trim() === '' ? NaN : Number(invoice.replace(/[^\d.]/g, ''));
-  const valid = shopId && customerName.trim() && customerPhone.replace(/\D/g, '').length >= 7 && address.trim() && pin && Number.isFinite(amount);
+  const valid = shopId && customerName.trim() && customerPhone.replace(/\D/g, '').length >= 7 && area && Number.isFinite(amount);
   const shop = shops.find((s) => s.id === shopId);
 
   const save = async () => {
-    if (!pin || !shopId) return;
+    if (!area || !shopId) return;
     setLoading(true);
     setError(null);
     const { data, error: err } = await supabase
       .rpc('driver_log_merchant_order', {
         p_merchant_id: shopId,
-        p_dropoff_address: address.trim(),
-        p_dropoff_lat: pin.latitude,
-        p_dropoff_lng: pin.longitude,
+        p_dropoff_address: [details.trim(), areaLabel(area, lang)].filter(Boolean).join('، '),
+        p_dropoff_lat: Number(area.center_lat),
+        p_dropoff_lng: Number(area.center_lng),
         p_recipient_name: customerName.trim(),
         p_recipient_phone: customerPhone.trim(),
         p_item_amount: amount,
@@ -51,13 +53,13 @@ export default function LogShopOrder() {
       .single();
     setLoading(false);
     if (err) return setError(t(`errors.${rpcErrorKey(err.message)}`));
-    await startDriverTracking('active');
+    startDriverTracking('active').catch(() => {});
     router.replace({ pathname: '/driver/job/[id]', params: { id: (data as Order).id } });
   };
 
   return (
     <SafeAreaView className="flex-1 bg-cream">
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} className="flex-1">
+      <KeyboardAvoidingView behavior="padding" className="flex-1">
         <ScrollView contentContainerClassName="p-4 gap-3 pb-12" keyboardShouldPersistTaps="handled">
           <Row className="justify-between">
             <Pressable onPress={() => router.back()} className="py-2"><Text className="text-lg font-bold text-navy">{t('common.back')}</Text></Pressable>
@@ -77,8 +79,8 @@ export default function LogShopOrder() {
             <Field label={`${t('merchant.customerName')} *`} value={customerName} onChangeText={setCustomerName} />
             <Field label={`${t('merchant.customerPhone')} *`} value={customerPhone} onChangeText={setCustomerPhone} keyboardType="phone-pad" />
             <Text className="mb-2 text-xs text-gray-500">📲 {t('wa.recipientNotice')}</Text>
-            <Field label={`${t('merchant.deliverTo')} *`} value={address} onChangeText={setAddress} multiline />
-            <PinPicker hint={t('merchant.pinCustomer')} onChange={(v) => { setPin(v); if (!address.trim() && v.address) setAddress(v.address); }} />
+            <AreaPicker value={area} onChange={setArea} />
+            <Field label={t('kitchen.deliver.buildingFloor')} value={details} onChangeText={setDetails} />
             <Text className="mb-1.5 text-sm font-semibold text-navy-soft">{t('merchant.invoice')} *</Text>
             <Row className="mb-3 gap-2">
               <View className="flex-1"><Field value={invoice} onChangeText={setInvoice} keyboardType="decimal-pad" placeholder="0" className="mb-0" /></View>

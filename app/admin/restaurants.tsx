@@ -3,6 +3,7 @@ import * as Location from 'expo-location';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, BackHandler, Image, Platform, Pressable, ScrollView, Switch, Text, View } from 'react-native';
 import { PageHeader } from '@/components/admin';
+import { PosterManager } from '@/components/PosterManager';
 import { Button, Card, Chip, Field, Row } from '@/components/ui';
 import { formatLbp } from '@/lib/format';
 import { getMenu, groupMenu, itemImageUrl, listRestaurants, logoUrl, resolveLatLng } from '@/lib/restaurants';
@@ -10,7 +11,7 @@ import { supabase } from '@/lib/supabase';
 import { useI18n } from '@/providers/LanguageProvider';
 import type { MenuItem, PlaceKind, Restaurant } from '@/types/db';
 
-const KINDS: PlaceKind[] = ['restaurant', 'pharmacy', 'shop'];
+const KINDS: PlaceKind[] = ['restaurant', 'bakery', 'shop'];
 
 function KindPicker({ value, onChange }: { value: PlaceKind; onChange: (k: PlaceKind) => void }) {
   const { t } = useI18n();
@@ -37,9 +38,15 @@ const confirmThen = (msg: string, go: () => void) => {
 const digits = (s: string) => s.replace(/[^\d]/g, '');
 
 /** Admin: restaurants customers can order from, their logo, location and menu. No phone numbers here. */
+/** Restaurants, bakeries and shops each get their own admin page (same editor, one kind each). */
 export default function AdminRestaurants() {
+  return <AdminPlaces only="restaurant" />;
+}
+
+export function AdminPlaces({ only }: { only: PlaceKind }) {
   const { t, lang } = useI18n();
-  const [list, setList] = useState<Restaurant[]>([]);
+  const [all, setList] = useState<Restaurant[]>([]);
+  const list = all.filter((r) => (r.kind ?? 'restaurant') === only);
   const [selected, setSelected] = useState<string | null>(null);
 
   const load = useCallback(async () => setList(await listRestaurants(true)), []);
@@ -60,7 +67,7 @@ export default function AdminRestaurants() {
   return (
     <View className="flex-1">
       <PageHeader
-        title={current ? current.name : t('restaurants.admin.title')}
+        title={current ? current.name : t(`admin.nav.${only === 'restaurant' ? 'restaurants' : only === 'bakery' ? 'bakeries' : 'shops'}`)}
         right={current ? <Button title={t('restaurants.admin.back')} variant="outline" onPress={() => setSelected(null)} /> : undefined}
       />
       {current ? (
@@ -88,19 +95,19 @@ export default function AdminRestaurants() {
               </Pressable>
             );
           })}
-          <NewRestaurant onCreated={async (id) => { await load(); setSelected(id); }} />
+          <NewRestaurant kind0={only} onCreated={async (id) => { await load(); setSelected(id); }} />
         </ScrollView>
       )}
     </View>
   );
 }
 
-function NewRestaurant({ onCreated }: { onCreated: (id: string) => void }) {
+function NewRestaurant({ onCreated, kind0 }: { onCreated: (id: string) => void; kind0: PlaceKind }) {
   const { t } = useI18n();
   const [nameEn, setNameEn] = useState('');
   const [nameAr, setNameAr] = useState('');
   const [slug, setSlug] = useState('');
-  const [kind, setKind] = useState<PlaceKind>('restaurant');
+  const [kind, setKind] = useState<PlaceKind>(kind0);
 
   const create = async () => {
     const { data, error } = await supabase
@@ -139,6 +146,10 @@ function RestaurantEditor({ restaurant, onChanged }: { restaurant: Restaurant; o
 
   const loadMenu = useCallback(async () => setItems(await getMenu(r.id)), [r.id]);
   useEffect(() => { loadMenu(); }, [loadMenu]);
+  // Today in Beirut, from the server (daily dishes are "on" for this date only).
+  const [today, setToday] = useState<string | null>(null);
+  useEffect(() => { supabase.rpc('beirut_today').then(({ data }) => setToday(data ? String(data) : null)); }, []);
+  const daily = items.filter((i) => i.daily);
   const sections = useMemo(() => groupMenu(items), [items]);
 
   const update = async (patch: Partial<Restaurant>) => {
@@ -234,32 +245,45 @@ function RestaurantEditor({ restaurant, onChanged }: { restaurant: Restaurant; o
         <Button title={t('common.save')} onPress={saveDetails} disabled={!nameEn.trim() || !nameAr.trim()} />
       </Card>
 
+      <PosterManager restaurantId={r.id} slug={r.slug} />
+
+      <StaffCard restaurantId={r.id} />
+
       <Text className="text-xl font-black text-navy">{t('restaurants.admin.menu')}</Text>
+      {daily.length ? (
+        <Card className="gap-1 bg-brand-light">
+          <Text className="font-black text-navy">🍲 {t('restaurants.admin.dailyCount', { on: daily.filter((i) => i.available_on === today || i.next_available_on === today).length, all: daily.length })}</Text>
+          <Text className="text-sm text-navy-soft">{t('restaurants.admin.dailyHint')}</Text>
+        </Card>
+      ) : null}
       {sections.map((s) => (
         <View key={s.key} className="gap-2">
-          <Text className="text-lg font-black text-navy">{lang === 'en' && s.items[0].category_en ? s.items[0].category_en : s.key}</Text>
+          <Text className="text-lg font-black text-navy">{lang !== 'ar' && s.items[0].category_en ? s.items[0].category_en : s.key}</Text>
           {s.items.map((it) => (
-            <ItemRow key={it.id} item={it} onChanged={loadMenu} />
+            <ItemRow key={it.id} item={it} today={today} onChanged={loadMenu} />
           ))}
         </View>
       ))}
-      <ItemForm restaurantId={r.id} nextSort={(items.at(-1)?.sort ?? 0) + 1} onSaved={loadMenu} />
+      <ItemForm restaurantId={r.id} today={today} nextSort={(items.at(-1)?.sort ?? 0) + 1} onSaved={loadMenu} />
     </ScrollView>
   );
 }
 
-function ItemRow({ item, onChanged }: { item: MenuItem; onChanged: () => void }) {
+function ItemRow({ item, today, onChanged }: { item: MenuItem; today: string | null; onChanged: () => void }) {
   const { t, lang } = useI18n();
   const [editing, setEditing] = useState(false);
+  const onToday = !!item.daily && !!today && (item.available_on === today || item.next_available_on === today);
 
   const toggle = async (v: boolean) => {
-    const { error } = await supabase.from('menu_items').update({ is_available: v }).eq('id', item.id);
+    const { error } = item.daily
+      ? await supabase.rpc('set_dish_today', { p_item: item.id, p_on: v })
+      : await supabase.from('menu_items').update({ is_available: v }).eq('id', item.id);
     if (error) say(error.message);
     onChanged();
   };
 
   if (editing) {
-    return <ItemForm item={item} restaurantId={item.restaurant_id} nextSort={item.sort} onSaved={() => { setEditing(false); onChanged(); }} onCancel={() => setEditing(false)} />;
+    return <ItemForm item={item} today={today} restaurantId={item.restaurant_id} nextSort={item.sort} onSaved={() => { setEditing(false); onChanged(); }} onCancel={() => setEditing(false)} />;
   }
 
   return (
@@ -272,16 +296,21 @@ function ItemRow({ item, onChanged }: { item: MenuItem; onChanged: () => void })
           <Text className="font-black text-brand-ink">{formatLbp(item.price_lbp, lang)}  ✏️</Text>
         </Pressable>
         <View className="items-center">
-          <Switch value={item.is_available} onValueChange={toggle} />
-          <Text className="text-xs text-gray-500">{item.is_available ? t('restaurants.admin.available') : t('restaurants.soldOut')}</Text>
+          <Switch value={item.daily ? onToday : item.is_available} onValueChange={toggle} />
+          <Text className="text-xs text-gray-500">
+            {item.daily
+              ? onToday ? t('restaurants.admin.onToday') : t('restaurants.admin.offToday')
+              : item.is_available ? t('restaurants.admin.available') : t('restaurants.soldOut')}
+          </Text>
         </View>
       </Row>
     </Card>
   );
 }
 
-function ItemForm({ item, restaurantId, nextSort, onSaved, onCancel }: { item?: MenuItem; restaurantId: string; nextSort: number; onSaved: () => void; onCancel?: () => void }) {
+function ItemForm({ item, today, restaurantId, nextSort, onSaved, onCancel }: { item?: MenuItem; today: string | null; restaurantId: string; nextSort: number; onSaved: () => void; onCancel?: () => void }) {
   const { t } = useI18n();
+  const [daily, setDaily] = useState(!!item?.daily);
   const [category, setCategory] = useState(item?.category ?? '');
   const [categoryEn, setCategoryEn] = useState(item?.category_en ?? '');
   const [name, setName] = useState(item?.name ?? '');
@@ -298,10 +327,12 @@ function ItemForm({ item, restaurantId, nextSort, onSaved, onCancel }: { item?: 
       name_en: nameEn.trim() || null,
       description: description.trim() || null,
       price_lbp: Number(digits(price)),
+      daily,
     };
     const { error } = item
       ? await supabase.from('menu_items').update(row).eq('id', item.id)
-      : await supabase.from('menu_items').insert({ ...row, sort: nextSort });
+      // A new daily dish goes straight onto today's menu.
+      : await supabase.from('menu_items').insert({ ...row, sort: nextSort, available_on: daily ? today : null });
     if (error) return say(error.message);
     if (!item) { setName(''); setNameEn(''); setDescription(''); setPrice(''); }
     onSaved();
@@ -350,6 +381,13 @@ function ItemForm({ item, restaurantId, nextSort, onSaved, onCancel }: { item?: 
       </Row>
       <Field label={t('restaurants.admin.description')} value={description} onChangeText={setDescription} />
       <Field label={t('restaurants.admin.price')} value={price} onChangeText={(v) => setPrice(digits(v))} keyboardType="numeric" />
+      <Row className="mb-3 items-center justify-between">
+        <View className="flex-1">
+          <Text className="font-bold text-navy">🍲 {t('restaurants.admin.dailyDish')}</Text>
+          <Text className="text-xs text-gray-500">{t('restaurants.admin.dailyDishHint')}</Text>
+        </View>
+        <Switch value={daily} onValueChange={setDaily} />
+      </Row>
       <Row className="gap-2">
         <Button className="flex-1" title={t('common.save')} onPress={save} disabled={!category.trim() || !name.trim() || !digits(price)} />
         {onCancel ? <Button className="flex-1" title={t('common.close')} variant="outline" onPress={onCancel} /> : null}
@@ -360,6 +398,59 @@ function ItemForm({ item, restaurantId, nextSort, onSaved, onCancel }: { item?: 
           <Text className="text-center font-bold text-danger">{t('restaurants.admin.delete')}</Text>
         </Pressable>
       ) : null}
+    </Card>
+  );
+}
+
+/** Who runs this restaurant in the SAREE3 app (accept / reject orders, sold out, open / closed). */
+function StaffCard({ restaurantId }: { restaurantId: string }) {
+  const { t } = useI18n();
+  const [staff, setStaff] = useState<{ profile_id: string; full_name: string | null; email: string | null; phone_number: string | null }[]>([]);
+  const [login, setLogin] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const load = useCallback(async () => {
+    const { data } = await supabase.rpc('restaurant_staff_list', { p_restaurant: restaurantId });
+    setStaff((data as typeof staff) ?? []);
+  }, [restaurantId]);
+  useEffect(() => { load(); setMsg(null); setLogin(''); }, [load]);
+
+  const link = async () => {
+    setBusy(true);
+    setMsg(null);
+    const { data, error } = await supabase.rpc('admin_link_restaurant_staff', { p_restaurant: restaurantId, p_login: login.trim() });
+    setBusy(false);
+    if (error) return setMsg({ ok: false, text: t(error.message.includes('ACCOUNT_NOT_FOUND') ? 'kitchen.admin.notFound' : 'errors.GENERIC') });
+    setMsg({ ok: true, text: t('kitchen.admin.linked', { name: (data as { full_name?: string })?.full_name ?? login }) });
+    setLogin('');
+    load();
+  };
+
+  const unlink = async (profileId: string) => {
+    await supabase.from('restaurant_staff').delete().eq('restaurant_id', restaurantId).eq('profile_id', profileId);
+    load();
+  };
+
+  return (
+    <Card className="gap-2">
+      <Text className="text-lg font-black text-navy">🍳 {t('kitchen.admin.title')}</Text>
+      <Text className="text-sm text-navy-soft">{t('kitchen.admin.hint')}</Text>
+      {staff.map((p) => (
+        <Row key={p.profile_id} className="items-center justify-between gap-2">
+          <View className="flex-1">
+            <Text className="font-bold text-navy">{p.full_name || '—'}</Text>
+            <Text className="text-xs text-gray-500">{[p.email, p.phone_number].filter(Boolean).join(' · ')}</Text>
+          </View>
+          <Pressable onPress={() => unlink(p.profile_id)}>
+            <Text className="font-bold text-danger">{t('kitchen.admin.remove')}</Text>
+          </Pressable>
+        </Row>
+      ))}
+      {!staff.length ? <Text className="text-sm text-gray-500">{t('kitchen.admin.none')}</Text> : null}
+      <Field label={t('kitchen.admin.login')} value={login} onChangeText={setLogin} autoCapitalize="none" />
+      <Button title={t('kitchen.admin.link')} loading={busy} disabled={login.trim().length < 5} onPress={link} />
+      {msg ? <Text className={`text-sm font-semibold ${msg.ok ? 'text-success' : 'text-danger'}`}>{msg.text}</Text> : null}
     </Card>
   );
 }

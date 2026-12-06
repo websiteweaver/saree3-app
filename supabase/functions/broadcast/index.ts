@@ -2,9 +2,9 @@
 //   • push notification to app users (clients, drivers, or everyone)
 //   • WhatsApp template to contacts who said YES to offers (never to anyone else),
 //     capped by the daily limit Meta gives the account.
-// Called from the admin panel with the admin's own JWT.
+// Called from the admin panel with the admin's own JWT, or by the database (send_announcements).
 import { createClient } from 'jsr:@supabase/supabase-js@2';
-import { publicKey } from '../_shared/keys.ts';
+import { isServiceCall, publicKey } from '../_shared/keys.ts';
 import { adminClient, json, sendExpoPush } from '../_shared/expo-push.ts';
 import { firstName, sendTemplateLogged, type Lang } from '../_shared/whatsapp.ts';
 import type { TemplateName } from '../_shared/wa-templates.ts';
@@ -22,8 +22,11 @@ Deno.serve(async (req) => {
   const userClient = createClient(Deno.env.get('SUPABASE_URL')!, publicKey(), {
     global: { headers: { Authorization: req.headers.get('Authorization') ?? '' } },
   });
-  const { data: isAdmin } = await userClient.rpc('is_admin');
-  if (!isAdmin) return json({ error: 'admin only' }, 403);
+  // An admin from the panel, or the database's own announcements (new stores, offers).
+  if (!isServiceCall(req)) {
+    const { data: isAdmin } = await userClient.rpc('is_admin');
+    if (!isAdmin) return json({ error: 'admin only' }, 403);
+  }
 
   const { broadcast_id } = await req.json();
   const supabase = adminClient();
@@ -54,7 +57,7 @@ Deno.serve(async (req) => {
           body: en ? b.body_en : b.body_ar,
           channelId: 'promos',
           sound: 'default',
-          data: { type: 'PROMO', broadcastId: b.id },
+          data: { type: 'PROMO', broadcastId: b.id, ...(b.restaurant_id ? { restaurantId: b.restaurant_id } : {}) },
         };
       }),
     );

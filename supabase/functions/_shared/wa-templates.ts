@@ -14,7 +14,10 @@ export type TemplateName =
   | 'saree3_captain_message'
   | 'saree3_offer'
   | 'saree3_driver_application'
-  | 'saree3_restaurant_order';
+  | 'saree3_restaurant_order'
+  | 'saree3_team_copy'
+  | 'saree3_partner_invite'
+  | 'saree3_captain_order';
 
 export const TEMPLATES: Record<TemplateName, { category: 'UTILITY' | 'MARKETING'; ar: string; en: string; vars: string[] }> = {
   saree3_order_assigned: {
@@ -70,8 +73,31 @@ export const TEMPLATES: Record<TemplateName, { category: 'UTILITY' | 'MARKETING'
     // To a restaurant (from 76), when a captain accepts a customer's order from its menu.
     category: 'UTILITY',
     vars: ['order ref', 'items on one line', 'food total', 'captain first name'],
-    ar: 'طلب جديد من سريع 🛵\nرقم الطلب: {{1}}\nالطلب: {{2}}\nالمجموع: {{3}}\nالكابتن {{4}} جايي ياخدو، بلّشوا تحضّروه هلق 🙏\nلأي سؤال احكوا سريع على 81 865 658.',
-    en: 'New SAREE3 order 🛵\nOrder: {{1}}\nItems: {{2}}\nTotal: {{3}}\nCaptain {{4}} is on the way to collect it, please start preparing it now 🙏\nQuestions? Call SAREE3 on 81 865 658.',
+    ar: 'طلب جديد من سريع 🛵\nرقم الطلب: {{1}}\nالطلب: {{2}}\nالمجموع: {{3}}\nالكابتن {{4}} جايي ياخدو، بلّشوا تحضّروه هلق 🙏\nلأي سؤال احكوا سريع على 81865658',
+    en: 'New SAREE3 order 🛵\nOrder: {{1}}\nItems: {{2}}\nTotal: {{3}}\nCaptain {{4}} is on the way to collect it, please start preparing it now 🙏\nQuestions? Call SAREE3 on 81865658',
+  },
+  saree3_team_copy: {
+    // To the SAREE3 owner's own number (app_settings.team_copy_whatsapp): a copy of every chat
+    // message on 76 and every new order, when her 24-hour window is closed.
+    category: 'UTILITY',
+    vars: ['what happened', 'details on one line'],
+    ar: 'نسخة لفريق سريع 🔔\n{{1}}\n{{2}}\nالتفاصيل بلوحة التحكم بتطبيق سريع.',
+    en: 'SAREE3 team copy 🔔\n{{1}}\n{{2}}\nDetails are in the SAREE3 admin dashboard.',
+  },
+  saree3_captain_order: {
+    // To a captain who has drivers.whatsapp_orders = true, whenever a new order is offered to him.
+    category: 'UTILITY',
+    vars: ['pickup place', 'delivery address', 'captain payout', 'pickup map link', 'delivery map link'],
+    ar: 'طلب جديد لك من سريع 🏍️\nمن: {{1}}\nإلى: {{2}}\nربحك: {{3}}\nموقع الاستلام: {{4}}\nموقع التسليم: {{5}}\nافتح تطبيق سريع لقبول الطلب.',
+    en: 'New SAREE3 order for you 🏍️\nFrom: {{1}}\nTo: {{2}}\nYour payout: {{3}}\nPickup location: {{4}}\nDelivery location: {{5}}\nOpen the SAREE3 app to accept the order.',
+  },
+  saree3_partner_invite: {
+    // From the AI number to a shop or restaurant found on Google Maps (Admin → Partners).
+    // Every reply goes to the team (wa-webhook), «وقف» / STOP opts them out.
+    category: 'MARKETING',
+    vars: ['business name'],
+    ar: 'مرحبا {{1}} 👋\nمعكن فريق سريع، تطبيق توصيل لبناني 🛵\nحابين نضيفكن على التطبيق: التسجيل مجاني، وأول شهر بلا أي عمولة.\nبتستلموا الطلبات على تطبيق خاص فيكن، وكباتنتنا بيوصّلوها للزباين.\nمهتمين؟ ردّوا بـ «نعم» ومنحكيكن بالتفاصيل.\nلوقف الرسائل ردّوا بـ «وقف».',
+    en: 'Hi {{1}} 👋\nThis is the SAREE3 team, a Lebanese delivery app 🛵\nWe would love to list you on the app: joining is free, with no commission for the first month.\nYou get the orders in your own app and our captains deliver them to your customers.\nInterested? Reply "YES" and we will tell you more.\nTo stop these messages, reply "STOP".',
   },
 };
 

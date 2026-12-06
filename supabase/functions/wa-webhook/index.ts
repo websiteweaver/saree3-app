@@ -4,7 +4,10 @@
 // POST : incoming messages and delivery statuses (signature checked with WA_APP_SECRET)
 //
 // For people who don't use apps, prefer chatting, or send voice notes:
-//   • voice notes are transcribed (OpenAI) and handled like typed messages
+//   • voice notes are transcribed (OpenAI, Gemini as backup) and handled like typed messages
+//   • photos and videos are described (Gemini) so the agent can read order lists, receipts, addresses
+//   • several quick messages in a row get ONE reply (the handler waits a few seconds for the rest)
+//   • messages from partner restaurants' numbers go to the team, not to the customer agent
 //   • the agent quotes with the app's prices (wa_quote), books after a clear yes (wa_book),
 //     and dispatch starts right away; updates come back on WhatsApp
 //   • companies are captured as business leads; anyone who wants to call gets a tap-to-call card
@@ -15,9 +18,12 @@
 //                OPENAI_API_KEY for voice notes, optional OPENAI_TRANSCRIBE_MODEL, optional WA_GUEST_EMAIL_DOMAIN
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2';
 import { adminClient, json, sendExpoPush } from '../_shared/expo-push.ts';
-import { firstName, lbp, markRead, sendContactCardLogged, sendTextLogged, validSignature, type Lang } from '../_shared/whatsapp.ts';
+import { copyToTeam, firstName, isTeamCopyNumber, lbp, markRead, sendContactCardLogged, sendTextLogged, validSignature, type Lang } from '../_shared/whatsapp.ts';
 import { transcribeVoiceNote } from '../_shared/transcribe.ts';
+import { firstUrl, readLink } from '../_shared/links.ts';
+import { describeBytes, describeMedia } from '../_shared/see-media.ts';
 import { callModel, hasModel } from '../_shared/llm.ts';
+import { applyDailyMenu, dailyRestaurantFor, forwardedMenuRestaurant, looksLikeMenu } from '../_shared/daily-menu.ts';
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
@@ -98,7 +104,9 @@ function extract(m: any): Incoming {
       return { text: [l.name, l.address].filter(Boolean).join(', ') || '📍', kind: 'location', lat: l.latitude, lng: l.longitude };
     }
     case 'audio': return { text: '🎤', kind: 'voice', mediaId: m.audio?.id };
-    case 'image': case 'video': case 'document': return { text: m[m.type]?.caption || `[${m.type}]`, kind: 'media' };
+    case 'image': return { text: m.image?.caption || '[image]', kind: 'media', mediaId: m.image?.id };
+    case 'video': case 'document': case 'sticker': return { text: m[m.type]?.caption || `[${m.type}]`, kind: 'media', mediaId: m[m.type]?.id };
+    case 'reaction': return { text: m.reaction?.emoji || '[reaction]', kind: 'reaction' };
     default: return { text: `[${m.type}]`, kind: 'media' };
   }
 }
@@ -120,7 +128,7 @@ async function onMessage(supabase: SupabaseClient, m: any, profileName: string |
   } else {
     const { data } = await supabase
       .from('contacts')
-      .insert({ phone, name: profileName, source: 'whatsapp', last_inbound_at: now, language: looksArabic(x.text) ? 'ar' : 'en' })
+      .insert({ phone, name: profileName, source: 'whatsapp', last_inbound_at: now, language: looksArabic(x.text) || !/[a-z]{3,}/i.test(x.text ?? '') ? 'ar' : 'en' })
       .select('*').single();
     contact = data as Contact;
   }
@@ -129,9 +137,68 @@ async function onMessage(supabase: SupabaseClient, m: any, profileName: string |
   const { data: logged, error: dup } = await supabase.from('wa_messages').insert({
     contact_id: contact.id, direction: 'in', author: 'contact', kind: x.kind, body: x.text, wa_message_id: m.id,
     lat: x.lat ?? null, lng: x.lng ?? null,
+    // Kept so a photo / voice note can be opened again later (Meta keeps media for about 30 days).
+    meta: x.mediaId ? { media_id: x.mediaId } : null,
   }).select('id, created_at').single();
   if (dup || !logged) return;
   await markRead(m.id);
+
+  // A copy of every message on 76 for the owner (app_settings.team_copy_whatsapp), except her own.
+  const copyOn = !(await isTeamCopyNumber(supabase, phone));
+  const who = `💬 ${contact.name ?? 'بدون اسم'} +${phone}`;
+  const copy = (what: string, withFile = false) => (copyOn
+    ? copyToTeam(supabase, who, what.replace(/\s+/g, ' ').slice(0, 800), withFile && x.mediaId ? { mediaId: x.mediaId } : undefined)
+    : Promise.resolve(null));
+
+  // A daily-menu kitchen sending today's menu (a flyer photo, or the menu typed as a message):
+  // today's dishes go straight into the app.
+  // Also a PDF menu, or a link to the menu (a web page, a PDF, a Drive file or a photo).
+  const menuPdf = m.type === 'document' && !!x.mediaId && /pdf|image/i.test(m.document?.mime_type ?? '');
+  const menuPhoto = (m.type === 'image' && !!x.mediaId) || menuPdf;
+  const url = m.type === 'text' ? firstUrl(x.text) : null;
+  const linked = url ? await readLink(url) : null;
+  if (url && linked?.error) console.error('link', url, linked.error);
+  const menuLink = !!linked && (!!linked.bytes || (!!linked.text && looksLikeMenu(linked.text)));
+  const menuText = m.type === 'text' && !!x.text && !url && looksLikeMenu(x.text);
+  if (menuPhoto || menuText || menuLink) {
+    // From the kitchen's own number, or forwarded by a SAREE3 admin from theirs.
+    let place = await dailyRestaurantFor(supabase, phone);
+    let forwarded = false;
+    if (!place) {
+      const f = await forwardedMenuRestaurant(supabase, phone, x.text);
+      if (f?.ask) {
+        await sendTextLogged(supabase, contact, `لأي مطعم هالمنيو؟ ابعتو مرة تانية واكتبوا اسم المطعم معو (${(f.names ?? []).join(' / ')}).`);
+        return;
+      }
+      if (f?.place) { place = f.place; forwarded = true; }
+    }
+    if (place) {
+      const r = await applyDailyMenu(supabase, place.id,
+        menuPhoto ? { mediaId: x.mediaId! }
+        : menuLink && linked?.bytes ? { bytes: linked.bytes, mime: linked.mime! }
+        : menuLink && linked?.text ? { text: linked.text }
+        : { text: x.text });
+      const fmt = (n: number) => `${Math.round(n).toLocaleString('en-US')} ل.ل`;
+      if (r.ok) {
+        const lines = r.today.map((d) => `• ${d.name} · ${fmt(d.lbp)}${d.isNew ? ' 🆕' : ''}`).join('\n');
+        await sendTextLogged(supabase, contact,
+          `✅ تم تحديث منيو ${r.day === 'tomorrow' ? 'بكرا (بيظهر بالتطبيق من نص الليل)' : 'اليوم'} لـ ${place.name_ar} على تطبيق سريع:\n${lines}` +
+          (r.photos ? `\n📸 وانحطّت صور ${r.photos} من الأطباق من المنيو` : '') +
+          `\nإذا في شي غلط، ابعتولنا المنيو من جديد.`);
+        await notifyAdmins(supabase, contact, `🍲 منيو ${r.day === 'tomorrow' ? 'بكرا' : 'اليوم'}: ${place.name_ar}`, r.today.map((d) => d.name).join('، '));
+        await copy(`🍲 منيو ${place.name_ar} ${r.day === 'tomorrow' ? 'لبكرا' : 'لليوم'} انحطّ بالتطبيق ✅: ${r.today.map((d) => `${d.name} ${fmt(d.lbp)}`).join(' · ')}${r.photos ? ` · 📸 ${r.photos} صور` : ''}`, menuPhoto);
+      } else if ((forwarded || menuLink) && r.error === 'no dishes found') {
+        // An admin's photo that isn't a menu: carry on as a normal message.
+        place = null;
+      } else {
+        console.error('daily menu', place.name, r.error);
+        await copy(`⚠️ منيو ${place.name_ar} ما انقرا: ${r.error}`, menuPhoto);
+        await sendTextLogged(supabase, contact, 'ما قدرنا نقرا المنيو 🙏 ابعتوه مرة تانية، وفريق سريع رح يتابع معكن.');
+        await notifyAdmins(supabase, contact, `⚠️ منيو ${place.name_ar} ما انقرا`, r.error);
+      }
+      if (place) return;
+    }
+  }
 
   // Voice notes: turn speech into text, then treat it like a typed message.
   let voiceFailed = false;
@@ -143,7 +210,50 @@ async function onMessage(supabase: SupabaseClient, m: any, profileName: string |
     } else {
       voiceFailed = true;
       console.error('voice note', t.error);
+      await supabase.from('wa_messages').update({ meta: { media_id: x.mediaId, voice_error: String(t.error ?? '').slice(0, 300) } }).eq('id', logged.id);
     }
+  }
+
+  // A reaction (👍 on our message) needs no answer.
+  if (x.kind === 'reaction') return;
+
+  // Photos and videos: look at them, so an order list, receipt, address or screenshot can be used.
+  let seen = '';
+  if (x.kind === 'media' && x.mediaId && m.type !== 'sticker') {
+    const d = await describeMedia(x.mediaId);
+    if (d.text) {
+      seen = d.text;
+      await supabase.from('wa_messages').update({ body: `${x.text}\n👁 ${d.text}`.slice(0, 2000) }).eq('id', logged.id);
+    } else {
+      console.error('see media', d.error);
+      await supabase.from('wa_messages').update({ meta: { media_id: x.mediaId, media_error: String(d.error ?? '').slice(0, 300) } }).eq('id', logged.id);
+    }
+  }
+
+  // A link (a menu, a shop's page, a PDF, a photo): read what's behind it.
+  let linkSeen = '';
+  if (url && linked && !linked.error) {
+    if (linked.bytes) {
+      const d = await describeBytes(linked.bytes, linked.mime!);
+      if (d.text) linkSeen = d.text;
+      else console.error('see link', d.error);
+    } else if (linked.text) {
+      linkSeen = linked.text.slice(0, 3000);
+    }
+  }
+
+  const shown = x.kind === 'voice' ? (voiceFailed ? '🎤 رسالة صوتية (ما انسمعت)' : `🎤 ${x.text}`)
+    : x.kind === 'location' && x.lat != null ? `📍 https://maps.google.com/?q=${x.lat},${x.lng}`
+    : x.kind === 'media' ? `${x.text}${seen ? ` — ${seen}` : ''}`
+    : x.text;
+  await copy(shown, x.kind === 'media' || x.kind === 'voice');
+
+  // A partner restaurant's number (its auto-reply, "call us to order", "ok"...): to the team, not the customer agent.
+  const restaurant = await restaurantFor(supabase, phone);
+  if (restaurant) {
+    await supabase.from('contacts').update({ needs_human: true, updated_at: now }).eq('id', contact.id);
+    await notifyAdmins(supabase, contact, `🍽️ ${restaurant.name_ar} كتبوا على رقم سريع`, seen || x.text);
+    return;
   }
 
   const typed = x.kind === 'text' || (x.kind === 'voice' && !voiceFailed);
@@ -155,9 +265,29 @@ async function onMessage(supabase: SupabaseClient, m: any, profileName: string |
   // --- fixed rules -----------------------------------------------------------
   if (STOP_WORDS.includes(t) || x.buttonId === 'STOP') {
     await setOffers(supabase, contact.id, false, 'keyword', true);
+    await supabase.from('partner_leads').update({ status: 'opted_out', updated_at: now }).eq('contact_id', contact.id);
     await say(lang === 'ar'
       ? 'تم ✅ ما رح نبعتلك عروض أو رسائل من سريع بعد. إذا بدك ترجع، ابعت «عروض».'
       : 'Done ✅ You will not get offers or messages from SAREE3 anymore. Send "OFFERS" any time to come back.');
+    return;
+  }
+
+  // A shop or restaurant we invited to join SAREE3 (Admin → Partners) answered: to the team.
+  // The first answer gets one short thank-you, then a person takes over from the WhatsApp inbox.
+  const { data: lead } = await supabase.from('partner_leads').select('id, name, status')
+    .eq('contact_id', contact.id).in('status', ['sent', 'replied', 'interested']).limit(1).maybeSingle();
+  if (lead) {
+    const first = lead.status === 'sent';
+    await supabase.from('partner_leads').update({
+      status: first ? 'replied' : lead.status, replied_at: now, last_reply: String(shown ?? '').slice(0, 500), updated_at: now,
+    }).eq('id', lead.id);
+    await supabase.from('contacts').update({ needs_human: true, source: 'merchant', updated_at: now }).eq('id', contact.id);
+    await notifyAdmins(supabase, contact, `🤝 ${lead.name} ردّوا على دعوة سريع`, String(shown ?? ''));
+    if (first) {
+      await say(lang === 'ar'
+        ? 'أهلا فيكن 🙏 شكراً على الرد! حدا من فريق سريع رح يحكيكن هون بأقرب وقت ليشرحلكن كل شي ويضيفكن عالتطبيق.'
+        : 'Thank you for your reply 🙏 Someone from the SAREE3 team will message you here very soon to explain everything and add you to the app.');
+    }
     return;
   }
 
@@ -199,9 +329,22 @@ async function onMessage(supabase: SupabaseClient, m: any, profileName: string |
     return;
   }
 
+  // Several messages in a row ("Hi" … the order … "final order"): wait a moment and answer them
+  // together from the newest one, instead of one reply per message.
+  await new Promise((r) => setTimeout(r, 2500));
+  const { data: newest } = await supabase.from('wa_messages').select('id').eq('contact_id', contact.id).eq('direction', 'in')
+    .order('id', { ascending: false }).limit(1).maybeSingle();
+  if (newest && newest.id !== logged.id) return;
+
   let agentText = x.text;
-  if (x.kind === 'voice') {
+  if (x.kind === 'media' && seen) {
+    agentText = `🖼️ Sent a ${m.type === 'image' ? 'photo' : m.type}${x.text && !x.text.startsWith('[') ? ` with the caption "${x.text}"` : ''}. What it shows (read automatically): ${seen}`;
+  } else if (x.kind === 'voice') {
     agentText = voiceFailed ? '[Voice note that could not be transcribed]' : `🎤 Voice note (transcribed, place names may be misheard): "${x.text}"`;
+  } else if (linkSeen) {
+    agentText = `${x.text}\n\n🔗 What the link shows (read automatically): ${linkSeen}`;
+  } else if (url && linked?.error) {
+    agentText = `${x.text}\n\n[The link could not be opened: ${linked.error}]`;
   } else if (x.kind === 'location') {
     agentText = `📍 Shared a location pin #${logged.id}${x.text && x.text !== '📍' ? ` (${x.text})` : ''}`;
   }
@@ -214,6 +357,18 @@ function humanLink(s: { human_support_whatsapp?: string; dispatch_whatsapp?: str
     ? s?.dispatch_whatsapp ?? '96181865658'
     : s?.human_support_whatsapp ?? '96181865658';
   return `https://wa.me/${n}`;
+}
+
+/** The partner restaurant (any, not only daily-menu kitchens) this WhatsApp number belongs to. */
+async function restaurantFor(supabase: SupabaseClient, phone: string) {
+  const tail = phone.replace(/\D/g, '').slice(-8);
+  if (tail.length < 7) return null;
+  const { data: rows } = await supabase.from('restaurant_private').select('restaurant_id, notify_whatsapp, other_whatsapp');
+  const hit = (rows ?? []).find((r: any) => [r.notify_whatsapp, ...(r.other_whatsapp ?? [])]
+    .some((n: unknown) => String(n ?? '').replace(/\D/g, '').slice(-8) === tail));
+  if (!hit) return null;
+  const { data: r } = await supabase.from('restaurants').select('id, name, name_ar').eq('id', hit.restaurant_id).maybeSingle();
+  return r as { id: string; name: string; name_ar: string } | null;
 }
 
 async function setOffers(supabase: SupabaseClient, contactId: number, on: boolean, source: string, stopAll = false) {
@@ -407,13 +562,18 @@ async function runAgent(supabase: SupabaseClient, contact: Contact, lang: Lang, 
       .gte('created_at', since).order('created_at', { ascending: false }).limit(3),
   ]);
 
-  const transcript = (history ?? []).reverse().slice(0, -1)
-    .map((h) => {
-      const who = h.direction === 'in' ? 'Customer' : h.author === 'driver' ? 'SAREE3 (captain message)' : 'SAREE3';
-      const body = h.direction === 'in' && h.lat != null ? `📍 location pin #${h.id}${h.body && h.body !== '📍' ? ` (${h.body})` : ''}` : h.body ?? '';
-      return `${who}: ${body}`;
-    })
-    .join('\n');
+  const line = (h: any) => {
+    const who = h.direction === 'in' ? 'Customer' : h.author === 'driver' ? 'SAREE3 (captain message)' : 'SAREE3';
+    const body = h.direction === 'in' && h.lat != null ? `📍 location pin #${h.id}${h.body && h.body !== '📍' ? ` (${h.body})` : ''}` : h.body ?? '';
+    return `${who}: ${body}`;
+  };
+  // Oldest → newest, without the message being answered now (it comes separately as `text`).
+  const hist = (history ?? []).reverse().slice(0, -1);
+  // Messages the customer sent since our last reply (a burst answered together).
+  let lastOutIdx = -1;
+  hist.forEach((h, i) => { if (h.direction === 'out') lastOutIdx = i; });
+  const transcript = hist.slice(0, lastOutIdx + 1).map(line).join('\n');
+  const pending = hist.slice(lastOutIdx + 1).map(line).join('\n');
 
   const usd = Number(s?.usd_rate_lbp ?? 89500);
   const context = {
@@ -456,11 +616,19 @@ Slogan: «بدك وقتك ما يضيع، ما إلك إلا سريع». Tone: f
 SAREE3 does not sell products.
 
 # Booking a trip (intent INDIVIDUAL_RIDE)
+Service area: Beirut and its suburbs ONLY (Greater Beirut). If the pickup or the drop-off is outside it (e.g. Jounieh, Jbeil, Saida, Tripoli, Aley, Broummana, Zahle), say kindly that SAREE3 doesn't cover that place yet; don't quote or book it.
 1. Pull out what you can from the message or voice note: service, pickup, drop-off, item, payment (Arabizi/Lebanese: "wesh"/"واش" = Whish, "cash"/"كاش", "OMT"). Example: «بدي ابعت غرض من الحمرا لكسروان ودفع واش» → PICKUP_DROPOFF, pickup Hamra, drop-off Keserwan, WHISH.
 2. Places: match each to an id in AREAS. If a place is not in AREAS, is vague (a whole district like Keserwan, Metn, Chouf), or is outside Greater Beirut, ask the customer to share the location pin (📎 → Location) and set awaiting_location. Pins appear as "location pin #N": pass pin_message_id N. Voice transcripts can mishear places, so repeat the areas back.
 3. As soon as service, pickup and drop-off are known, call quote_trip. Tell them the price in dollars and Lebanese pounds, dollars first, e.g. "$3 (268,500 L.L)" / «3$ (268,500 ل.ل)», using fare_usd and the LBP amount from quote_trip, and captains nearby / arrival time ONLY if quote_trip returned them. Ask in the same message for anything still missing (exact building / floor / landmark, what it is, recipient name and number or "is it for you?", payment method) and end with the confirmation question, word for word: English "Would you like me to confirm this order?" (for a moto ride: "Would you like me to confirm this ride?"); Arabic «هل تودّ تأكيد الطلب؟» (for a moto ride: «هل تودّ تأكيد المشوار؟»).
-4. Only after a clear yes to a price you already sent: call book_order, then send the order ref, the tracking link and how payment works. If book_order says PIN_REQUIRED, ask for the pin(s). If anything changes (places, service, goods value), quote again.
-5. Never invent prices, distances, times, discounts or captain names. Use quote_trip and CONTEXT only.
+   Outside Greater Beirut: if quote_trip lists missing_pins, ask for those exact pins (pickup = the shop/restaurant, drop-off = the customer) in that same message, together with the estimated price, so ONE yes is enough. A shop's pin can also be a Google Maps link or the shop name + town; quote again with it.
+4. Only after a clear yes to a price you already sent: call book_order, then send the order ref, the tracking link and how payment works. If book_order says PIN_REQUIRED, ask for the pin(s) once. When the missing pins or details arrive after the customer's yes, quote again and call book_order in the SAME turn — do NOT ask them to confirm again (book_order allows it unless the price rose by more than 15%). If anything else changes (places, service, items), quote again.
+5. When you quote again, keep the same goods_value (food/items cost) and add any extra items; the total always includes the goods. Never quote the delivery fee alone after quoting a total.
+6. Never say an order is confirmed or booked, or that a captain is on the way, unless book_order returned ok in this turn or the order is in orders_last_14_days. Never invent prices, distances, times, discounts or captain names. Use quote_trip and CONTEXT only.
+7. If the customer is in a hurry (a shop closing, "ma2toulile ma meshyo"), keep it to the one missing thing, book, and if you still cannot book, handoff_to_human once and stop asking questions.
+
+# Photos, videos, several messages
+- Photos and videos arrive with an automatic description ("What it shows"). Use it: an order list, a receipt, a shop name, an address or a map screenshot is information like typed text. Never say you can't see images; if the description is unclear, ask one short question about it.
+- When the customer sent several messages since your last reply, answer them all in ONE reply.
 
 # Companies (intent B2B_INQUIRY)
 Recognise shops, restaurants, pharmacies, online stores and companies asking for volume, daily runs, priority dispatch, multi-stop routes or monthly invoicing. Ask for: company name, type of business, daily/weekly volume, usual pickup → drop-off pattern (ask for what's missing, 1–2 questions at a time). Then save_business_lead, explain that company accounts get a monthly statement and priority dispatch, that rates are agreed with the team based on volume (no rate card to share), and that our captains & shops line will contact them; send_call_card(captains_and_shops) if they want to talk now. They can also sign up as a Company in the app: ${context.app_link}
@@ -474,7 +642,7 @@ Complaints, damaged/missing items, payment or refund problems, cancelling or cha
 If a voice note could not be transcribed, ask them to send it again or type, and offer send_call_card.
 
 # Style
-- Reply language for this message: ${lang === 'ar' ? 'ARABIC' : 'ENGLISH'} (Arabic when the customer writes or speaks in Arabic or Arabizi, or has chosen Arabic; otherwise English). Arabic replies are in Arabic script, in clear, polite, well-written Arabic that reads neatly, never slang. English replies are plain and professional. WhatsApp-short: 1–4 short lines, at most 2 emojis. Always end with a clear next step.
+- Reply language for this message: ${lang === 'ar' ? 'ARABIC' : 'ENGLISH'} (Arabic when the customer writes or speaks in Arabic or Arabizi, or has chosen Arabic; otherwise English). Arabic replies are in Arabic script, in clear, polite, well-written Arabic that reads neatly, never slang. English replies are plain and professional. WhatsApp-short: 1–4 short lines, at most 2 emojis. Always end with a clear next step. If the customer sends a screenshot of the SAREE3 sign-up or login form, read it: you CAN see images, never say the image did not appear. If the email lacks @ or a domain (e.g. "hussein"), tell them kindly it must look like name@gmail.com, and that the phone number is already fine.
 - Offers: mention only if asked or subscribed. Subscribe only after a clear yes. "Stop" → set_offers_subscription(false), or stop_all_messages for no messages at all.
 - Never share captains' or recipients' numbers or orders not in CONTEXT. Captains can't call customers; reach them only with relay_to_captain.
 - Politely decline anything unrelated to SAREE3. If asked, say you are SAREE3's automated assistant and a person is available on the support link.
@@ -488,12 +656,17 @@ ${JSON.stringify(context)}`;
 
   const messages: any[] = [{
     role: 'user',
-    content: `${transcript ? `Conversation in the last 24 hours:\n${transcript}\n\n` : ''}New message from the customer:\n${text}`,
+    content: `${transcript ? `Conversation in the last 24 hours:\n${transcript}\n\n` : ''}` +
+      (pending ? `New messages from the customer since your last reply (answer ALL of them in one reply):\n${pending}\nCustomer: ${text}` : `New message from the customer:\n${text}`),
   }];
 
   const ctx: AgentCtx = { supabase, contact, lang, orders, settings: s, inboundAt };
   let reply = '';
   let meta: Record<string, unknown> | undefined;
+  let booked = false;
+  let toldOff = false;
+  const claimsBooked = (r: string) =>
+    /(تم تأكيد (الطلب|المشوار|طلبك)|تأكد طلبك|تم حجز|حجزنا|الكابتن (في|ب|عال)الطريق|الكابتن جاي|order (is |has been )?(confirmed|booked|placed)|booked (it|your)|your order is on|captain is on (his|the) way|captain is coming)/i.test(r);
   try {
     for (let turn = 0; turn < 6 && !reply; turn++) {
       const out = await callModel({ system, tools: TOOLS, tool_choice: 'any', messages, max_tokens: 900 });
@@ -509,12 +682,21 @@ ${JSON.stringify(context)}`;
           // Replying in the same step as a lookup would guess its result: reply after the results.
           results.push({ type: 'tool_result', tool_use_id: b.id, content: '{"ok":false,"error":"Not sent. Read the other tool results first, then call send_reply alone."}' });
         } else if (b.name === 'send_reply') {
-          reply = String(b.input?.reply ?? '').trim();
+          const draft = String(b.input?.reply ?? '').trim();
+          if (!booked && !toldOff && claimsBooked(draft) && !orders.some((o) => o.active)) {
+            // Never tell a customer it's booked when it isn't (that lost an order once).
+            toldOff = true;
+            results.push({ type: 'tool_result', tool_use_id: b.id, content: '{"ok":false,"error":"Not sent: this says the order is confirmed/booked or a captain is coming, but book_order has not succeeded and there is no active order. If the customer already said yes to the price, call book_order now (ask only for what it says is missing). Otherwise send the price and the confirmation question."}' });
+            continue;
+          }
+          reply = draft;
           const { reply: _r, ...rest } = b.input ?? {};
-          meta = rest;
+          meta = { ...rest, booked };
           results.push({ type: 'tool_result', tool_use_id: b.id, content: '{"ok":true}' });
         } else {
-          results.push({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(await runTool(ctx, b.name, b.input ?? {})) });
+          const r: any = await runTool(ctx, b.name, b.input ?? {});
+          if (b.name === 'book_order' && r?.ok) booked = true;
+          results.push({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(r) });
         }
       }
       messages.push({ role: 'user', content: results });
@@ -550,6 +732,7 @@ async function ensureClient(supabase: SupabaseClient, contact: Contact): Promise
 }
 
 const BOOK_ERRORS: Record<string, string> = {
+  OUT_OF_AREA: 'SAREE3 delivers only in Beirut and its suburbs (Greater Beirut: e.g. Hazmieh, Baabda, Dekwaneh, Sin El Fil, Dbayeh, Antelias, Dahieh, Khaldeh). Tell them kindly we do not cover that place yet, and offer a trip inside Greater Beirut.',
   PIN_REQUIRED: 'Outside Greater Beirut the exact spot is needed: ask for the location pin of the pickup and/or drop-off, then quote again.',
   QUOTE_EXPIRED: 'The price is older than 30 minutes: quote again and confirm with the customer.',
   QUOTE_ALREADY_BOOKED: 'This quote is already booked. Check orders_last_14_days.',
@@ -595,14 +778,26 @@ async function runTool(ctx: AgentCtx, name: string, input: any) {
         captains_online_nearby: q.captains_nearby,
         nearest_captain_eta_minutes: q.eta_minutes,
         price_is_estimate_until_pins: outside && !(q.pickup_exact && q.dropoff_exact),
+        missing_pins: outside ? [...(q.pickup_exact ? [] : ['pickup']), ...(q.dropoff_exact ? [] : ['dropoff'])] : [],
         valid_for_minutes: 30,
       };
     }
     case 'book_order': {
       const { data: q } = await supabase.from('wa_quotes').select('*').eq('id', input.quote_id).eq('contact_id', contact.id).maybeSingle();
       if (!q) return { ok: false, error: 'quote not found' };
+      let priceNote: string | undefined;
       if (new Date(q.created_at) >= new Date(ctx.inboundAt)) {
-        return { ok: false, error: 'The customer has not seen this price yet. Send the price and wait for them to confirm.' };
+        // Quoted again in this turn (e.g. the exact pin arrived after the customer's yes). If they already
+        // saw and accepted a price for this trip and the new one isn't more than 15% higher, book it —
+        // asking "confirm?" again and again is how an order was lost.
+        const { data: prev } = await supabase.from('wa_quotes').select('id, total_lbp')
+          .eq('contact_id', contact.id).eq('service_type', q.service_type).is('order_id', null)
+          .lt('created_at', ctx.inboundAt).gte('created_at', new Date(Date.now() - 3 * 3600e3).toISOString())
+          .order('created_at', { ascending: false }).limit(1).maybeSingle();
+        if (!prev || Number(q.total_lbp) > Number(prev.total_lbp) * 1.15) {
+          return { ok: false, error: 'The customer has not seen this price yet (or it went up by more than 15%). Send the new price and wait for them to confirm.' };
+        }
+        if (Number(q.total_lbp) !== Number(prev.total_lbp)) priceNote = `The total changed from ${prev.total_lbp} to ${q.total_lbp} L.L with the exact pins: tell the customer the final total.`;
       }
       const clientId = await ensureClient(supabase, contact);
       if (!clientId) return { ok: false, error: 'could not create the customer account; hand over to a person' };
@@ -637,6 +832,7 @@ async function runTool(ctx: AgentCtx, name: string, input: any) {
         payment_method: o.payment_method,
         tracking_link: `${ctx.settings?.tracking_base_url}?t=${o.tracking_token}`,
         next: 'Captains nearby are being offered the order now. The customer gets WhatsApp updates here.',
+        ...(priceNote ? { price_note: priceNote } : {}),
       };
     }
     case 'relay_to_captain': {

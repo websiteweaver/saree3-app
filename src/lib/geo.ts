@@ -2,6 +2,9 @@ export type LatLng = { latitude: number; longitude: number };
 
 export const BEIRUT_CENTER: LatLng = { latitude: 33.8886, longitude: 35.4955 };
 
+/** Inside Lebanon (a loose box around the border). Someone ordering from abroad starts the map in Beirut. */
+export const inLebanon = (p: LatLng) => p.latitude > 33.0 && p.latitude < 34.75 && p.longitude > 35.05 && p.longitude < 36.7;
+
 export const BEIRUT_REGION = {
   ...BEIRUT_CENTER,
   latitudeDelta: 0.06,

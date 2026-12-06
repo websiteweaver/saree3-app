@@ -3,6 +3,7 @@
 // Each later round (triggered by pg_cron every minute) widens the radius.
 import { isServiceCall } from '../_shared/keys.ts';
 import { adminClient, formatLbp, json, sendExpoPush, type PushMessage } from '../_shared/expo-push.ts';
+import { sendTemplate } from '../_shared/whatsapp.ts';
 
 const RADIUS_BY_ROUND_KM = [2, 5, 10, 25];
 // Emergency courier skips the smallest ring and pings more drivers at once.
@@ -17,12 +18,14 @@ Deno.serve(async (req) => {
   const supabase = adminClient();
   const { data: order, error } = await supabase
     .from('orders')
-    .select('id, status, service_type, merchant_id, payment_method, item_price_lbp, pickup_address, dropoff_address, pickup_zone_id, distance_km, driver_payout_lbp, dispatch_round')
+    .select('id, status, service_type, merchant_id, payment_method, item_price_lbp, pickup_address, dropoff_address, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, pickup_zone_id, distance_km, driver_payout_lbp, dispatch_round, restaurant_status')
     .eq('id', order_id)
     .single();
 
   if (error || !order) return json({ error: 'order not found' }, 404);
   if (order.status !== 'PENDING') return json({ skipped: 'not pending' });
+  // A restaurant with the app accepts the order first; captains are offered it after that.
+  if (order.restaurant_status === 'WAITING') return json({ skipped: 'waiting for the restaurant' });
 
   const { data: settings } = await supabase.from('app_settings').select('offer_timeout_seconds').eq('id', 1).single();
   const timeoutSec = settings?.offer_timeout_seconds ?? 30;
@@ -43,7 +46,7 @@ Deno.serve(async (req) => {
   if (!candidates.length) return json({ round, radius, notified: 0 });
 
   // Offers also reach the driver app instantly over Supabase Realtime.
-  await supabase.from('order_offers').upsert(
+  const { data: freshOffers } = await supabase.from('order_offers').upsert(
     candidates.map((d) => ({
       order_id: order.id,
       driver_id: d.driver_id,
@@ -53,7 +56,7 @@ Deno.serve(async (req) => {
       expires_at: expiresAt,
     })),
     { onConflict: 'order_id,driver_id', ignoreDuplicates: true },
-  );
+  ).select('driver_id');
 
   const ids = candidates.map((d) => d.driver_id);
   const [{ data: tokens }, { data: profiles }, { data: zone }] = await Promise.all([
@@ -94,5 +97,27 @@ Deno.serve(async (req) => {
   });
 
   await sendExpoPush(supabase, messages);
-  return json({ round, radius, notified: candidates.length, pushes: messages.length });
+
+  // Captains with the WhatsApp switch on (drivers.whatsapp_orders) also get the order on WhatsApp,
+  // once per order, with Google Maps links for the pickup and the delivery spot.
+  let whatsapp = 0;
+  const freshIds = (freshOffers ?? []).map((o) => o.driver_id as string);
+  if (freshIds.length) {
+    const { data: wa } = await supabase.from('drivers').select('id').in('id', freshIds).eq('whatsapp_orders', true);
+    const waIds = (wa ?? []).map((d) => d.id as string);
+    if (waIds.length) {
+      const { data: waProfiles } = await supabase.from('profiles').select('id, phone_number, language').in('id', waIds);
+      const map = (lat: unknown, lng: unknown) => (lat != null && lng != null ? `https://maps.google.com/?q=${lat},${lng}` : '-');
+      const from = shop?.business_name ?? order.pickup_address ?? '-';
+      const to = order.dropoff_address ?? '-';
+      const pay = formatLbp(order.driver_payout_lbp);
+      for (const p of waProfiles ?? []) {
+        if (!p.phone_number) continue;
+        const r = await sendTemplate(p.phone_number, 'saree3_captain_order', p.language === 'en' ? 'en' : 'ar',
+          [from, to, pay, map(order.pickup_lat, order.pickup_lng), map(order.dropoff_lat, order.dropoff_lng)]);
+        if (!r.error) whatsapp += 1; else console.error('captain whatsapp', p.id, r.error);
+      }
+    }
+  }
+  return json({ round, radius, notified: candidates.length, pushes: messages.length, whatsapp });
 });

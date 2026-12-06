@@ -110,11 +110,22 @@ async function callGemini(key: string, input: ModelIn): Promise<ModelOut> {
     body.toolConfig = { functionCallingConfig: { mode: input.tool_choice === 'any' ? 'ANY' : 'AUTO' } };
   }
 
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+  // Speed: by default the model "thinks" for a long time before each reply (10+ seconds on WhatsApp).
+  // A small thinking budget keeps answers sensible and fast. GEMINI_THINKING_BUDGET changes it.
+  (body.generationConfig as Record<string, unknown>).thinkingConfig = { thinkingBudget: Number(Deno.env.get('GEMINI_THINKING_BUDGET') ?? 256) };
+  const send = () => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
     headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(25_000),
   });
+  let res = await send();
+  if (res.status === 400) {
+    const err = await res.text();
+    if (!/think/i.test(err)) throw new Error(`gemini 400: ${err.slice(0, 500)}`);
+    delete (body.generationConfig as Record<string, unknown>).thinkingConfig; // a model that doesn't take a budget
+    res = await send();
+  }
   if (!res.ok) throw new Error(`gemini ${res.status}: ${(await res.text()).slice(0, 500)}`);
   const out = await res.json();
   const parts: any[] = out?.candidates?.[0]?.content?.parts ?? [];

@@ -81,7 +81,7 @@ export function SlideToConfirm({ label, onConfirm, disabled, tone = 'brand' }: P
       </GestureDetector>
       {/* Accessibility / web fallback: tap to confirm */}
       {Platform.OS === 'web' ? (
-        <Pressable onPress={finish} className="absolute inset-0" accessibilityLabel={label} />
+        <Pressable onPress={finish} disabled={disabled || busy} className="absolute inset-0" accessibilityLabel={label} />
       ) : null}
     </View>
   );

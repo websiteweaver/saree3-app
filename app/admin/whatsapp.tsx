@@ -28,7 +28,27 @@ export default function AdminWhatsApp() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scroll = useRef<ScrollView>(null);
+  const [rereading, setRereading] = useState<number | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
+  // A menu photo that failed to read: read it again (WhatsApp keeps the photo ~30 days).
+  const reread = async (messageId: number) => {
+    setRereading(messageId);
+    setError(null);
+    setNotice(null);
+    const { data, error: err } = await supabase.functions.invoke('wa-reprocess', { body: { message_id: messageId } });
+    setRereading(null);
+    if (err || (data as any)?.error) {
+      let msg = (data as any)?.error ?? err?.message ?? 'error';
+      try { msg = (await (err as any)?.context?.json?.())?.error ?? msg; } catch { /* keep msg */ }
+      setError(String(msg));
+    } else {
+      setNotice(t('wa.admin.rereadDone', { n: (data as any)?.dishes ?? 0 }));
+    }
+  };
+
+  // WhatsApp messages Meta charges this month (marketing, or order updates to people without the app).
+  const [paid, setPaid] = useState<{ paid: number; marketing: number; utility: number } | null>(null);
   const load = useCallback(async () => {
     const [{ data: c }, { data: s }] = await Promise.all([
       supabase.from('contacts').select('*').order('needs_human', { ascending: false }).order('last_inbound_at', { ascending: false, nullsFirst: false }).limit(300),
@@ -36,6 +56,8 @@ export default function AdminWhatsApp() {
     ]);
     setContacts((c as Contact[]) ?? []);
     setStats((s as Audience) ?? null);
+    const { data: p } = await supabase.rpc('wa_paid_this_month').maybeSingle();
+    setPaid((p as { paid: number; marketing: number; utility: number }) ?? null);
   }, []);
 
   useEffect(() => {
@@ -167,13 +189,18 @@ export default function AdminWhatsApp() {
       </View>
       <ScrollView ref={scroll} className="flex-1" contentContainerClassName="gap-2 p-4" onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: false })}>
         {messages.map((m) => (
-          <View key={m.id} className={`max-w-[80%] rounded-2xl px-3 py-2 ${m.direction === 'out' ? 'self-end bg-[#D9FDD3]' : 'self-start bg-white'}`}>
+          <View key={m.id} className={`max-w-[80%] rounded-2xl px-3 py-2 ${m.direction === 'out' ? 'self-end bg-[#D9FDD3]' : 'self-start bg-[#FFFFFF]'}`}>
             {m.direction === 'out' ? (
               <Text className="text-[11px] font-bold text-gray-500">
                 {m.author === 'agent' ? '🤖 AI' : m.author === 'admin' ? '🙋 SAREE3' : m.author === 'driver' ? '🏍️ Captain' : '⚙️'}{m.template ? ` · ${m.template}` : ''}
               </Text>
             ) : null}
-            <Text className="text-navy">{m.body}</Text>
+            <Text style={{ color: '#111B21' }}>{m.body}</Text>
+            {m.direction === 'in' && m.kind === 'media' && m.meta?.media_id ? (
+              <Pressable onPress={() => reread(m.id)} disabled={rereading === m.id} className="mt-1 self-start rounded-full bg-brand px-3 py-1">
+                <Text className="text-xs font-bold text-white">{rereading === m.id ? '…' : t('wa.admin.rereadMenu')}</Text>
+              </Pressable>
+            ) : null}
             {m.lat != null && m.lng != null ? (
               <Text className="text-xs font-bold text-brand-ink" onPress={() => Linking.openURL(`https://maps.google.com/?q=${m.lat},${m.lng}`)}>
                 📍 {t('wa.admin.openMap')}
@@ -211,6 +238,7 @@ export default function AdminWhatsApp() {
           <Button title={t('chat.send')} className="h-12" loading={sending} disabled={!reply.trim() || !windowOpen(selected)} onPress={send} />
         </Row>
         {error ? <Text className="text-sm font-semibold text-danger">{error}</Text> : null}
+        {notice ? <Text className="text-sm font-semibold text-success">{notice}</Text> : null}
       </View>
     </View>
   ) : (
@@ -227,6 +255,7 @@ export default function AdminWhatsApp() {
         <Kpi label={t('wa.admin.optedIn')} value={stats?.opted_in ?? '—'} tone="success" />
         <Kpi label={t('wa.admin.optedOut')} value={stats?.opted_out ?? '—'} />
         <Kpi label={t('wa.admin.sentToday')} value={stats ? `${stats.sent_last_24h} / ${stats.daily_limit}` : '—'} tone="brand" />
+        <Kpi label={t('wa.admin.paidMonth')} value={paid ? String(paid.paid) : '—'} tone={paid && paid.paid > 0 ? 'brand' : 'success'} />
       </Row>
       {wide ? (
         <Row className="mx-4 mb-4 flex-1 items-stretch overflow-hidden rounded-2xl">

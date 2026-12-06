@@ -1,10 +1,11 @@
-import { createAudioPlayer, type AudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { AudioModule, createAudioPlayer, RecordingPresets, type AudioPlayer, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import * as Clipboard from 'expo-clipboard';
 import * as Location from 'expo-location';
 import { useLocalSearchParams } from 'expo-router';
+import * as Speech from 'expo-speech';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button, Card, Chip, Row } from '@/components/ui';
 import { askAssistant, runAssistantAction, type AssistantAction } from '@/lib/assistant';
@@ -12,6 +13,7 @@ import { openWhatsApp } from '@/lib/deeplinks';
 import type { LatLng } from '@/lib/geo';
 import { useAuth } from '@/providers/AuthProvider';
 import { useI18n } from '@/providers/LanguageProvider';
+import { SignInGate } from '@/components/SignInGate';
 
 const ASSISTANT_LINK = 'saree3://client/assistant';
 
@@ -23,7 +25,17 @@ const ASSISTANT_LINK = 'saree3://client/assistant';
  * Arabic. Only the spoken *reply* needs the paid voice service, and that stays
  * behind the admin switch app_settings.assistant_voice.
  */
-export default function Assistant() {
+/** The language a message is in, so the answer comes back in it whatever the app's language is. */
+function detectLang(text: string, fallback: 'ar' | 'en' | 'fr'): 'ar' | 'en' | 'fr' {
+  if (/[\u0600-\u06FF]/.test(text)) return 'ar';
+  const low = ` ${text.toLowerCase().replace(/[.,!?;:]/g, ' ')} `;
+  // Arabic written in Latin letters ("baddi 2 shawarma 3a el bayt")
+  if (/ (baddi|badde|bade|badna|shu|chou|kif|kifak|ktir|habibi|yalla|3a|3al|min fadlak|lahon|hala2|halla2|marhaba|mrhba|ahlan) /.test(low)) return 'ar';
+  if (/[àâçéèêëîïôùûüœ]/.test(low) || / (je|j'|voudrais|veux|bonjour|bonsoir|merci|svp|s'il|commande|commander|livraison|chez|deux|trois|une|un|mon|ma|est-ce|combien|où|quel|pour|avec|vous|salut) /.test(low)) return 'fr';
+  return /[a-z]/.test(low) ? 'en' : fallback;
+}
+
+function Assistant() {
   const { t, lang, list } = useI18n();
   const { settings } = useAuth();
   const params = useLocalSearchParams<{ listen?: string }>();
@@ -33,9 +45,19 @@ export default function Assistant() {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState('');
   const [answer, setAnswer] = useState('');
+  // Earlier turns of this conversation: shown above, and sent so the assistant remembers them.
+  const [history, setHistory] = useState<{ role: 'user' | 'assistant'; text: string }[]>([]);
   const [action, setAction] = useState<AssistantAction | null>(null);
   const [typed, setTyped] = useState('');
   const [speakBack, setSpeakBack] = useState(true);
+  // The language she SPEAKS (can differ from the app's language: Arabic voice in an English app).
+  const [spoken, setSpoken] = useState<'ar' | 'en' | 'fr'>(lang);
+  const retried = useRef(false);
+  // Lebanese Arabic: the phones' own recognizers only know standard Arabic, so on phones the mic
+  // is recorded and the server (OpenAI / Gemini, tuned for Lebanese) writes down what was said.
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const serverVoice = Platform.OS !== 'web'; // any language: the server writes down what was said
+  const stopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const here = useRef<LatLng | null>(null);
   // Spoken replies come from the server as a short MP3 (the phone's own Arabic voice sounds robotic).
@@ -88,12 +110,21 @@ export default function Assistant() {
   }, [t]);
 
   const send = useCallback(
-    async (payload: { text?: string }) => {
+    async (payload: { text?: string; audioUri?: string }) => {
       setBusy(true);
       setError(null);
       setAction(null);
       setAnswer('');
-      const out = await askAssistant({ ...payload, language: lang === 'en' ? 'en' : 'ar', here: here.current, speak: voiceOn && speakBack });
+      // The last exchange moves into the history before the new question goes out.
+      const past = said && answer ? [...history, { role: 'user' as const, text: said }, { role: 'assistant' as const, text: answer }] : history;
+      if (past !== history) setHistory(past);
+      setSaid(payload.text ?? said);
+      const ask = (p: { text?: string; audioUri?: string }, language: 'ar' | 'en' | 'fr') =>
+        askAssistant({ ...p, language, here: here.current, speak: voiceOn && speakBack, history: past });
+      const first = payload.text ? detectLang(payload.text, lang) : lang;
+      let out = await ask(payload, first);
+      // A voice note comes back as text: if it was said in another language than the reply, answer again in the right one.
+      if (out.transcript && !out.error && detectLang(out.transcript, lang) !== first) out = await ask({ text: out.transcript }, detectLang(out.transcript, lang));
       setBusy(false);
       if (out.error || (!out.reply && !out.transcript)) {
         setError(t(out.error === 'TRANSCRIPTION_FAILED' ? 'assistant.failed' : 'assistant.offline'));
@@ -103,9 +134,11 @@ export default function Assistant() {
       setAnswer(out.reply ?? '');
       setAction(out.action ?? null);
       if (speakBack && out.audio_url) playVoice(out.audio_url);
+      // No server voice (no credits / offline): the phone reads it out instead, free.
+      else if (speakBack && out.reply) Speech.speak(out.reply, { language: lang === 'ar' ? 'ar' : lang === 'fr' ? 'fr-FR' : 'en-US' });
       if (out.action) setTimeout(() => runAssistantAction(out.action as AssistantAction, support), 900);
     },
-    [lang, speakBack, voiceOn, t, support, playVoice],
+    [lang, speakBack, voiceOn, t, support, playVoice, said, answer, history],
   );
 
   // Live words while speaking; the final words go straight to the assistant.
@@ -125,11 +158,74 @@ export default function Assistant() {
     setListening(false);
     heard.current = '';
     if (e.error === 'aborted') return;
-    setError(t(e.error === 'not-allowed' ? 'assistant.micDenied' : 'assistant.failed'));
+    // Lebanese Arabic (ar-LB) isn't offered by every phone (iPhone has only ar-SA): retry once with standard Arabic.
+    if (spoken === 'ar' && !retried.current && (e.error === 'language-not-supported' || e.error === 'service-not-allowed')) {
+      retried.current = true;
+      startListening('ar-SA');
+      return;
+    }
+    setError(
+      e.error === 'not-allowed'
+        ? t('assistant.micDenied')
+        : e.error === 'no-speech' || e.error === 'speech-timeout'
+          ? lang === 'ar' ? 'ما سمعتك، جرّبي مرة تانية وإحكي أقرب للمايك 🎤' : "I didn't hear you, try again closer to the mic 🎤"
+          : t('assistant.failed'),
+    );
   });
+
+  const startListening = useCallback((locale: string) => {
+    heard.current = '';
+    try {
+      ExpoSpeechRecognitionModule.start({
+        lang: locale,
+        interimResults: true,
+        continuous: false,
+        maxAlternatives: 1,
+        // Place names the recognizer should expect.
+        contextualStrings: ['سريع', 'Saree3', 'الحمرا', 'الأشرفية', 'جونيه', 'بدارو', 'فردان', 'الضاحية', 'الحازمية', 'صيدا'],
+        androidIntentOptions: { EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 2500 },
+      });
+    } catch {
+      setError(t('assistant.failed'));
+    }
+  }, [t]);
+
+  const finishServerRecording = useCallback(async () => {
+    if (stopTimer.current) clearTimeout(stopTimer.current);
+    stopTimer.current = null;
+    setListening(false);
+    try {
+      await recorder.stop();
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+    } catch {}
+    if (recorder.uri) send({ audioUri: recorder.uri });
+  }, [recorder, send]);
 
   const toggleRecording = useCallback(async () => {
     if (busy) return;
+    if (serverVoice) {
+      if (listening) return finishServerRecording();
+      const perm = await AudioModule.requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        setError(t('assistant.micDenied'));
+        return;
+      }
+      stopVoice();
+      setError(null);
+      setSaid('');
+      setAnswer('');
+      setAction(null);
+      try {
+        await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+        await recorder.prepareToRecordAsync();
+        recorder.record();
+        setListening(true);
+        stopTimer.current = setTimeout(() => finishServerRecording(), 25000); // never records forever
+      } catch {
+        setError(t('assistant.failed'));
+      }
+      return;
+    }
     if (listening) {
       ExpoSpeechRecognitionModule.stop(); // the final words arrive, then 'end' sends them
       return;
@@ -144,17 +240,10 @@ export default function Assistant() {
     setSaid('');
     setAnswer('');
     setAction(null);
-    heard.current = '';
-    ExpoSpeechRecognitionModule.start({
-      lang: lang === 'en' ? 'en-US' : 'ar-LB',
-      interimResults: true,
-      continuous: false,
-      maxAlternatives: 1,
-      // Place names the recognizer should expect.
-      contextualStrings: ['سريع', 'Saree3', 'الحمرا', 'الأشرفية', 'جونيه', 'بدارو', 'فردان', 'الضاحية', 'الحازمية', 'صيدا'],
-      androidIntentOptions: { EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 2500 },
-    });
-  }, [busy, listening, lang, stopVoice, t]);
+    retried.current = false;
+    // Android's Google recognizer knows Lebanese Arabic; Apple's only knows ar-SA.
+    startListening(spoken === 'en' ? 'en-US' : spoken === 'fr' ? 'fr-FR' : Platform.OS === 'ios' ? 'ar-SA' : 'ar-LB');
+  }, [busy, listening, spoken, serverVoice, recorder, finishServerRecording, startListening, stopVoice, t]);
 
   // Opened by a voice shortcut ("Hey Siri, talk to Saree3") → start listening.
   useEffect(() => {
@@ -174,19 +263,20 @@ export default function Assistant() {
 
   return (
     <SafeAreaView className="flex-1 bg-cream">
+      <KeyboardAvoidingView behavior="padding" className="flex-1">
       <ScrollView contentContainerClassName="gap-4 p-5" keyboardShouldPersistTaps="handled">
         <View>
           <Text className="text-2xl font-bold text-navy">{t('assistant.title')}</Text>
           <Text className="text-gray-500">{t('assistant.subtitle')}</Text>
         </View>
 
-        {!canListen ? (
+        {!canListen && !serverVoice ? (
           <Card className="bg-brand-light">
             <Text className="text-center font-bold text-navy">🎤 {t('assistant.voiceUnavailable')}</Text>
           </Card>
         ) : null}
 
-        {canListen ? (
+        {canListen || serverVoice ? (
         <View className="items-center gap-3 py-2">
           <Pressable
             accessibilityRole="button"
@@ -199,6 +289,11 @@ export default function Assistant() {
             <Text className="text-5xl">{listening ? '⏹️' : '🎤'}</Text>
           </Pressable>
           <Text className="font-bold text-navy">{status}</Text>
+          {serverVoice ? null : (<Row className="gap-2">
+            <Chip label="🇱🇧 عربي" active={spoken === 'ar'} onPress={() => setSpoken('ar')} />
+            <Chip label="English" active={spoken === 'en'} onPress={() => setSpoken('en')} />
+            <Chip label="Français" active={spoken === 'fr'} onPress={() => setSpoken('fr')} />
+          </Row>)}
           {voiceOn ? (
             <Chip label={speakBack ? t('assistant.speakOn') : t('assistant.speakOff')} active={speakBack} onPress={() => { stopVoice(); setSpeakBack(!speakBack); }} />
           ) : null}
@@ -210,6 +305,12 @@ export default function Assistant() {
             <Text className="text-red-700">{error}</Text>
           </Card>
         ) : null}
+
+        {history.map((h, i) => (
+          <Card key={i} className={h.role === 'assistant' ? 'bg-navy opacity-80' : 'opacity-80'}>
+            <Text className={h.role === 'assistant' ? 'text-white' : 'text-navy'}>{h.text}</Text>
+          </Card>
+        ))}
 
         {said ? (
           <Card>
@@ -247,7 +348,7 @@ export default function Assistant() {
               onChangeText={setTyped}
               onSubmitEditing={sendTyped}
               returnKeyType="send"
-              placeholder={t('search.placeholder')}
+              placeholder={t('assistant.typeHint')}
               className="h-12 flex-1 rounded-xl border border-gray-200 bg-white px-3 text-navy"
             />
             <Button title={t('assistant.send')} onPress={sendTyped} loading={busy} className="h-12 px-5" />
@@ -264,6 +365,15 @@ export default function Assistant() {
           </Row>
         </Card>
       </ScrollView>
+    </KeyboardAvoidingView>
     </SafeAreaView>
+  );
+}
+
+export default function AssistantScreen() {
+  return (
+    <SignInGate>
+      <Assistant />
+    </SignInGate>
   );
 }

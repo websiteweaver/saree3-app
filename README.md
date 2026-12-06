@@ -156,9 +156,9 @@ Every change an admin makes by hand to an order (status, fee, payment, assigned 
 
 | Number | Used for |
 |---|---|
-| **81 865 658** | The SAREE3 number for everything: WhatsApp agent on the Cloud API (order updates, AI replies, captain messages, offers), in-app WhatsApp button, social media, Whish / OMT payments |
+| **76 358 880** | The SAREE3 number for everything: WhatsApp agent on the Cloud API (order updates, AI replies, captain messages, offers), in-app WhatsApp button, social media, Whish / OMT payments |
 | **70 358 880** | A person: customer & recipient support (WhatsApp Business app). The agent hands customers over here |
-| **76 358 880** | A person: dispatch line for captains and shops (WhatsApp Business app). Pending/driver/shop support buttons open it |
+| **81 865 658** | A person: dispatch line for captains and shops (WhatsApp Business app). Pending/driver/shop support buttons open it |
 
 All three are editable in Admin → Pricing & settings.
 

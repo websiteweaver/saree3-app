@@ -1,5 +1,6 @@
 import { Tabs } from 'expo-router';
-import { Text } from 'react-native';
+import { Text, View } from 'react-native';
+import { SwipeBack } from '@/components/SwipeBack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useI18n } from '@/providers/LanguageProvider';
 
@@ -12,6 +13,7 @@ export default function DriverLayout() {
   // Keep the tabs above Android's on-screen buttons / gesture bar.
   const insets = useSafeAreaInsets();
   return (
+    <View style={{ flex: 1 }}>
     <Tabs
       screenOptions={{
         headerShown: false,
@@ -28,5 +30,7 @@ export default function DriverLayout() {
       <Tabs.Screen name="job/[id]" options={{ href: null, tabBarStyle: { display: 'none' } }} />
       <Tabs.Screen name="log-order" options={{ href: null, tabBarStyle: { display: 'none' } }} />
     </Tabs>
+    <SwipeBack home="/driver" mains={['/driver', '/driver/wallet', '/driver/history', '/driver/settings']} />
+    </View>
   );
 }

@@ -18,6 +18,9 @@ type Props = {
   loading?: boolean;
   /** Urgent moto ride: fare only, no goods line. */
   ride?: boolean;
+  /** Restaurant first-order offer: amount off the food (L.L) and its %. */
+  foodDiscount?: number;
+  foodDiscountPct?: number;
 };
 
 export function PriceBreakdown(p: Props) {
@@ -39,13 +42,16 @@ export function PriceBreakdown(p: Props) {
       {line(p.ride ? t('ride.fare') : t('client.deliveryFee'), formatLbp(p.deliveryFee, lang))}
       {p.discount > 0
         ? line(
-            p.discountReason === 'SECOND_ORDER_FREE' ? t('client.secondOrderFree') : t('client.discount'),
+            p.discountReason === 'FIRST_ORDER_FREE' ? t('client.firstOrderFree') : p.discountReason === 'SECOND_ORDER_FREE' ? t('client.secondOrderFree') : p.discountReason === 'POINTS' ? t('points.discountLabel') : t('client.discount'),
             `− ${formatLbp(p.discount, lang)}`,
             false,
             'text-success',
           )
         : null}
       {p.ride ? null : line(t('client.itemPrice'), goods)}
+      {!p.ride && p.foodDiscount && p.foodDiscount > 0
+        ? line(t('offer.firstOrderLine', { pct: p.foodDiscountPct ?? 0 }), `− ${formatLbp(p.foodDiscount, lang)}`, false, 'text-success')
+        : null}
       {p.tip ? line(t('client.rate.tip'), formatLbp(p.tip, lang)) : null}
       <View className="my-2 h-px bg-navy/10" />
       {line(t('client.total'), formatLbp(p.total, lang), true)}
