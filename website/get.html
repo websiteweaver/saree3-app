@@ -23,11 +23,11 @@
 <body>
 <main class="card">
   <img src="/logo.png" alt="SAREE3 سريع" onerror="this.style.display='none'">
-  <p>توصيل في بيروت وضواحيها، مطاعم وأفران ومحلات بكبسة زر<br>Delivery across Beirut: restaurants, bakeries and shops</p>
-  <div class="note" id="soon" style="display:none">التطبيق نازل قريباً عالمتاجر 🚀 هلّق فيك تطلب عالواتساب أو من المتصفح.<br>The app is coming soon to the stores. Order on WhatsApp or in your browser for now.</div>
+  <p>توصيل إلى كل لبنان، ومشاوير بالدراجة النارية، ومطاعم بضغطة زر<br>Delivery all over Lebanon, moto rides and restaurants</p>
+  <div class="note" id="soon" style="display:none">التطبيق قريباً على المتاجر 🚀 يمكنك الآن الطلب عبر واتساب أو من المتصفح.<br>The app is coming soon to the stores. Order on WhatsApp or in your browser for now.</div>
   <a class="btn" id="android" href="#" style="display:none">Google Play · أندرويد</a>
   <a class="btn" id="ios" href="#" style="display:none">App Store · آيفون</a>
-  <a class="btn wa" href="https://wa.me/96176358880">اطلب عالواتساب · <bdi dir="ltr">76 358 880</bdi></a>
+  <a class="btn wa" href="https://wa.me/96176358880">اطلب عبر واتساب · <bdi dir="ltr">76 358 880</bdi></a>
   <a class="btn alt" href="https://app.saree3-app.com">افتح على الويب · Open on the web</a>
 </main>
 <script>
@@ -35,7 +35,7 @@
   // their store once the app is there. Paste each store link below when the app goes public;
   // until then the page offers WhatsApp and the web app. The QR code never changes.
   var PLAY_URL = 'https://play.google.com/store/apps/details?id=lb.saree3.app';
-  var IOS_URL = 'https://apps.apple.com/app/id6827971924';
+  var IOS_URL = 'https://apps.apple.com/lb/app/id6827971924';
   var ua = navigator.userAgent || '';
   var isAndroid = /android/i.test(ua);
   var isIOS = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -46,7 +46,7 @@
   else if (isIOS && IOS_URL) location.replace(IOS_URL);
   else if (!PLAY_URL || !IOS_URL) {
     var soon = document.getElementById('soon');
-    if (PLAY_URL && !IOS_URL) soon.innerHTML = 'نسخة الآيفون نازلة قريباً 🚀 هلّق فيك تطلب عالواتساب أو من المتصفح.<br>The iPhone app is coming soon. Order on WhatsApp or in your browser for now.';
+    if (PLAY_URL && !IOS_URL) soon.innerHTML = 'نسخة الآيفون قريباً 🚀 يمكنك الآن الطلب عبر واتساب أو من المتصفح.<br>The iPhone app is coming soon. Order on WhatsApp or in your browser for now.';
     soon.style.display = 'block';
   }
 </script>
